@@ -4637,7 +4637,11 @@ fn home_map_label_and_crown_follow_the_locally_projected_player() {
         assert_eq!(image.texture_descriptor.mip_level_count, HOME_CROWN_TEXTURE_SIZE.ilog2() + 1);
         let data = image.data.as_ref().unwrap();
         let mip_start = HOME_CROWN_TEXTURE_SIZE.pow(2) * 4;
-        assert!(data[mip_start..].chunks_exact(4).any(|pixel| (1..255).contains(&pixel[3])));
+        assert!(data[mip_start..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| (1..255).contains(&pixel[3])));
         let planet_entity = world.get::<ChildOf>(parent.parent()).unwrap().parent();
         assert_eq!(world.get::<PlanetCmp>(planet_entity).unwrap().id, player.home_planet);
     }

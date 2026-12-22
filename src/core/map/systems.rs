@@ -370,7 +370,7 @@ fn home_crown_image() -> Image {
             let point = Vec2::new(x as f32 + 0.5, side as f32 - y as f32 - 0.5) / side as f32;
             let point =
                 (point - Vec2::splat(HOME_CROWN_TEXTURE_MARGIN)) / HOME_CROWN_TEXTURE_CONTENT;
-            let inside = HOME_CROWN_INDICES.chunks_exact(3).any(|triangle| {
+            let inside = HOME_CROWN_INDICES.as_chunks::<3>().0.iter().any(|triangle| {
                 let [a, b, c] = [
                     vertices[triangle[0] as usize],
                     vertices[triangle[1] as usize],
