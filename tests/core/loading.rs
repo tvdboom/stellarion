@@ -4,10 +4,14 @@ use crate::core::audio::PlayAudioMsg;
 use crate::core::combat::report::{CombatReport, MissionReport};
 use crate::core::identity::{GameId, UserId};
 use crate::core::map::icon::Icon;
+use crate::core::map::planet::PlanetKind;
 use crate::core::messages::MessageLevel;
 use crate::core::missions::Mission;
 use crate::core::player::Player;
-use crate::core::simulation::{GameModel, GameRules, MatchStatus, OrbitalStrike};
+use crate::core::resources::Resources;
+use crate::core::simulation::{
+    resolve_turn, GameModel, GameRules, MatchStatus, OrbitalStrike, TurnCommand, TurnSubmission,
+};
 use crate::core::turns::start_turn;
 use crate::core::units::buildings::Building;
 use crate::multiplayer::client::tests::{local_practice_app_with_players, settle_local_practice};
@@ -369,6 +373,130 @@ fn newly_completed_enemy_strategic_structures_create_focusable_notifications_onc
     assert!(public_structure_notifications(Some(&model.map), &model, local_player_id).is_empty());
     assert!(public_structure_notifications(None, &model, local_player_id).is_empty());
     assert!(public_structure_notifications(Some(&previous), &model, model.players[1].id).is_empty());
+}
+
+#[test]
+fn terraforming_start_is_public_and_completion_is_focusable_for_its_owner() {
+    let mut model = GameModel::new(
+        [88; 32],
+        GameRules {
+            player_count: 3,
+            ..default()
+        },
+    )
+    .unwrap();
+    model.start().unwrap();
+    let home = model.players[0].home_planet;
+    model.players[0].resources = Resources::new(10_000, 10_000, 10_000);
+    let world = model.map.get_mut(home);
+    world.army.insert(Unit::Building(Building::Terraformer), 4);
+    let target = PlanetKind::PLANETS.into_iter().find(|kind| *kind != world.kind).unwrap();
+    let prior = model.map.clone();
+    resolve_turn(
+        &mut model,
+        &[
+            TurnSubmission::new(
+                1,
+                1,
+                vec![TurnCommand::StartTerraforming {
+                    planet_id: home,
+                    target,
+                }],
+            ),
+            TurnSubmission::new(2, 1, vec![]),
+            TurnSubmission::new(3, 1, vec![]),
+        ],
+    )
+    .unwrap();
+    for enemy in [2, 3] {
+        let notices = terraforming_notifications(Some(&prior), &model, enemy);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].action, Some(MessageAction::FocusPlanet(home)));
+        assert_eq!(
+            notices[0].message,
+            format!("Planet {} is being terraformed.", model.map.get(home).name)
+        );
+    }
+    assert!(terraforming_notifications(Some(&prior), &model, 1).is_empty());
+    let prior = model.map.clone();
+    resolve_turn(
+        &mut model,
+        &[
+            TurnSubmission::new(1, 2, vec![]),
+            TurnSubmission::new(2, 2, vec![]),
+            TurnSubmission::new(3, 2, vec![]),
+        ],
+    )
+    .unwrap();
+    assert!(model.map.get(home).terraforming.is_some());
+    for viewer in [1, 2, 3] {
+        assert!(terraforming_notifications(Some(&prior), &model, viewer).is_empty());
+    }
+    let prior = model.map.clone();
+    resolve_turn(
+        &mut model,
+        &[
+            TurnSubmission::new(1, 3, vec![]),
+            TurnSubmission::new(2, 3, vec![]),
+            TurnSubmission::new(3, 3, vec![]),
+        ],
+    )
+    .unwrap();
+    let notices = terraforming_notifications(Some(&prior), &model, 1);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].action, Some(MessageAction::FocusTerraformedPlanet(home)));
+    assert!(notices[0].message.contains("has been terraformed"));
+    assert!(terraforming_notifications(Some(&prior), &model, 2).is_empty());
+    assert_eq!(terraforming_notifications(None, &model, 1).len(), 1);
+}
+
+#[test]
+fn fastest_terraforming_announces_its_start_then_owner_completion_even_after_resume() {
+    let mut model = GameModel::new([89; 32], GameRules::default()).unwrap();
+    model.start().unwrap();
+    let home = model.players[0].home_planet;
+    model.players[0].resources = Resources::new(10_000, 10_000, 10_000);
+    let world = model.map.get_mut(home);
+    world.army.insert(Unit::Building(Building::Terraformer), 5);
+    let target = PlanetKind::PLANETS.into_iter().find(|kind| *kind != world.kind).unwrap();
+    let previous = model.map.clone();
+    resolve_turn(
+        &mut model,
+        &[
+            TurnSubmission::new(
+                1,
+                1,
+                vec![TurnCommand::StartTerraforming {
+                    planet_id: home,
+                    target,
+                }],
+            ),
+            TurnSubmission::new(2, 1, vec![]),
+        ],
+    )
+    .unwrap();
+    assert!(model.map.get(home).terraforming.is_some());
+    for prior in [Some(&previous), None] {
+        assert!(terraforming_notifications(prior, &model, 1).is_empty());
+        let notices = terraforming_notifications(prior, &model, 2);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].action, Some(MessageAction::FocusPlanet(home)));
+        assert!(notices[0].message.contains("is being terraformed"));
+    }
+    let previous = model.map.clone();
+    resolve_turn(
+        &mut model,
+        &[TurnSubmission::new(1, 2, vec![]), TurnSubmission::new(2, 2, vec![])],
+    )
+    .unwrap();
+    assert!(model.map.get(home).terraforming.is_none());
+    for prior in [Some(&previous), None] {
+        assert!(terraforming_notifications(prior, &model, 2).is_empty());
+        let notices = terraforming_notifications(prior, &model, 1);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].action, Some(MessageAction::FocusTerraformedPlanet(home)));
+        assert!(notices[0].message.contains("has been terraformed"));
+    }
 }
 
 #[test]

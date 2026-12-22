@@ -1087,7 +1087,37 @@ fn celestial_ambience_requires_both_close_zoom_and_proximity() {
         0.72,
         landmark,
     );
-    assert!((STAR_AMBIENCE_SILENCE..STAR_AMBIENCE_MAX_VOLUME).contains(&audible));
+    assert!((PROXIMITY_AMBIENCE_SILENCE..STAR_AMBIENCE_MAX_VOLUME).contains(&audible));
+}
+
+#[test]
+fn terraforming_ambience_attenuates_with_zoom_distance_and_reveal_fade() {
+    let planet = Vec2::new(1_000.0, 500.0);
+    let close = terraforming_ambience_volume(planet, MIN_ZOOM, planet, 1.0);
+    let middle = terraforming_ambience_volume(planet, (MIN_ZOOM + MAX_ZOOM) * 0.5, planet, 1.0);
+    let far = terraforming_ambience_volume(planet, MAX_ZOOM, planet, 1.0);
+    assert_eq!(close, TERRAFORMING_CLOSE_VOLUME);
+    assert_eq!(far, TERRAFORMING_FAR_VOLUME);
+    assert!(close > middle && middle > far && far > PROXIMITY_AMBIENCE_SILENCE);
+
+    let offset =
+        Vec2::X * (TERRAFORMING_NEAR_DISTANCE + TERRAFORMING_FAR_DISTANCE) * 0.5 * MIN_ZOOM;
+    let distant = terraforming_ambience_volume(planet + offset, MIN_ZOOM, planet, 1.0);
+    assert!((PROXIMITY_AMBIENCE_SILENCE..close).contains(&distant));
+    assert_eq!(
+        terraforming_ambience_volume(
+            planet + Vec2::X * TERRAFORMING_FAR_DISTANCE * MAX_ZOOM,
+            MAX_ZOOM,
+            planet,
+            1.0
+        ),
+        PROXIMITY_AMBIENCE_SILENCE
+    );
+    assert!(terraforming_ambience_volume(planet, MIN_ZOOM, planet, 0.25) < close);
+    assert_eq!(
+        terraforming_ambience_volume(planet, MIN_ZOOM, planet, 0.0),
+        PROXIMITY_AMBIENCE_SILENCE
+    );
 }
 
 #[test]
@@ -1224,6 +1254,67 @@ fn looping_effects_play_once_in_effects_mode_and_stop_on_request() {
     app.world_mut().write_message(StopAudioMsg::new("booster"));
     app.update();
     assert!(!app.world().resource::<PlayingAudio>().0.contains_key("booster"));
+}
+
+#[test]
+fn terraforming_ambience_shares_one_loop_and_stops_outside_play_or_when_muted() {
+    let mut app = audio_app();
+    app.insert_resource(State::new(AppState::Game))
+        .insert_resource(State::new(GameState::Playing))
+        .add_message::<StopAudioMsg>()
+        .add_systems(Update, (update_terraforming_audio, stop_audio).chain().before(play_audio));
+    app.world_mut().resource_mut::<Settings>().audio = AudioState::NoMusic;
+    app.world_mut().spawn((
+        MainCamera,
+        Transform::default(),
+        Projection::Orthographic(OrthographicProjection {
+            scale: MIN_ZOOM,
+            ..OrthographicProjection::default_2d()
+        }),
+    ));
+    app.update();
+    assert!(!app.world().resource::<PlayingAudio>().0.contains_key(TERRAFORMING_AMBIENCE_NAME));
+
+    let first = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            TerraformingSoundSource {
+                strength: 1.0,
+            },
+        ))
+        .id();
+    let second = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(50.0, 0.0, 0.0),
+            TerraformingSoundSource {
+                strength: 1.0,
+            },
+        ))
+        .id();
+    app.update();
+    assert_eq!(app.world().resource::<PlayingAudio>().0[TERRAFORMING_AMBIENCE_NAME].len(), 1);
+    app.world_mut().despawn(first);
+    app.update();
+    assert_eq!(app.world().resource::<PlayingAudio>().0[TERRAFORMING_AMBIENCE_NAME].len(), 1);
+
+    app.world_mut().resource_mut::<Settings>().audio = AudioState::Mute;
+    app.update();
+    assert!(!app.world().resource::<PlayingAudio>().0.contains_key(TERRAFORMING_AMBIENCE_NAME));
+    app.world_mut().resource_mut::<Settings>().audio = AudioState::NoMusic;
+    app.update();
+    assert!(app.world().resource::<PlayingAudio>().0.contains_key(TERRAFORMING_AMBIENCE_NAME));
+
+    app.insert_resource(State::new(AppState::MainMenu));
+    app.update();
+    assert!(!app.world().resource::<PlayingAudio>().0.contains_key(TERRAFORMING_AMBIENCE_NAME));
+    app.insert_resource(State::new(AppState::Game));
+    app.update();
+    assert!(app.world().resource::<PlayingAudio>().0.contains_key(TERRAFORMING_AMBIENCE_NAME));
+    app.world_mut().despawn(second);
+    app.update();
+    assert!(!app.world().resource::<PlayingAudio>().0.contains_key(TERRAFORMING_AMBIENCE_NAME));
 }
 
 /// Exercises hover lifecycle transitions without opening an audio device or window.

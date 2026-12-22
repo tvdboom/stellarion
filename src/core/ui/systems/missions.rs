@@ -1415,6 +1415,27 @@ fn draw_new_mission(
     {
         state.mission_info.origin = player.home_planet;
     }
+    if map.get(state.mission_info.origin).terraforming.is_some() && active_invitation.is_none() {
+        state.mission_info.objective = Icon::Deploy;
+        state.selecting_patrol_zone = false;
+        state.allied_mission = false;
+        state.joint_attack_invitees.clear();
+        if !map.try_get(state.mission_info.destination).is_some_and(|destination| {
+            !destination.is_destroyed
+                && destination.id != state.mission_info.origin
+                && (player.owns(destination) || player.controls(destination))
+        }) {
+            state.mission_info.destination = map
+                .planets
+                .iter()
+                .find(|planet| {
+                    !planet.is_destroyed
+                        && planet.id != state.mission_info.origin
+                        && (player.owns(planet) || player.controls(planet))
+                })
+                .map_or(state.mission_info.origin, |planet| planet.id);
+        }
+    }
     if !matches!(state.mission_info.objective, Icon::Patrol | Icon::Intercept | Icon::Expedition)
         && state.mission_info.origin == state.mission_info.destination
     {
@@ -1459,7 +1480,11 @@ fn draw_new_mission(
         state.mission_info.objective = Icon::Deploy;
     }
 
-    let objectives = draft_objectives(player, destination, state.mission_info.objective);
+    let objectives = if origin.terraforming.is_some() && active_invitation.is_none() {
+        vec![Icon::Deploy]
+    } else {
+        draft_objectives(player, destination, state.mission_info.objective)
+    };
     if !objectives.contains(&state.mission_info.objective) {
         state.mission_info.objective = objectives.first().copied().unwrap_or_default();
     }
@@ -1711,7 +1736,7 @@ fn draw_new_mission(
                                 || !state.joint_attack_invitees.is_empty()
                                 || active_invitation.is_some();
 
-                            for icon in draft_objectives(player, destination, state.mission_info.objective) {
+                            for icon in objectives.iter().copied() {
                                 let unavailable_reason = mission_objective_unavailable_reason(
                                     icon,
                                     &origin_army,

@@ -9,8 +9,10 @@ use std::time::Duration;
 use bevy::asset::RenderAssetUsages;
 use bevy::color::{palettes::css::WHITE, Mix};
 use bevy::ecs::system::SystemParam;
+use bevy::image::ImageSampler;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::{CursorIcon, SystemCursorIcon};
 use bevy_egui::egui;
 use bevy_tweening::lens::SpriteColorLens;
@@ -24,8 +26,8 @@ use crate::core::assets::{WorldAssets, ASTEROID_IMAGE_NAMES};
 use crate::core::camera::{drag_camera_position, MainCamera, ParallaxCmp};
 use crate::core::constants::{
     BACKGROUND_Z, BUTTON_TEXT_SIZE, HOME_CROWN_INDICES, HOME_CROWN_VERTICES, HOME_PLANET_COLOR,
-    JUMP_GATE_HELIX_ANGULAR_SPEED, MAX_ZOOM, MISSION_Z, OWN_COLOR, PLANET_Z, SOLAR_STAR_SIZE,
-    TITLE_TEXT_SIZE, VORONOI_Z,
+    JUMP_GATE_HELIX_ANGULAR_SPEED, MAX_ZOOM, MIN_ZOOM, MISSION_Z, OWN_COLOR, PLANET_Z,
+    SOLAR_STAR_SIZE, TITLE_TEXT_SIZE, VORONOI_Z,
 };
 use crate::core::identity::PlayerId;
 use crate::core::loading::PublicStructureChange;
@@ -79,6 +81,11 @@ use crate::multiplayer::client::{MultiplayerSession, PendingTurnCommands, Submis
 use crate::utils::NameFromEnum;
 
 const MAP_ICON_IDLE_TINT: Color = Color::srgb(0.82, 0.82, 0.82);
+// Rasterize map names at their maximum on-screen size, including while zooming in.
+const PLANET_NAME_RASTER_SCALE: f32 = MIN_ZOOM;
+const HOME_CROWN_TEXTURE_SIZE: usize = 128;
+const HOME_CROWN_TEXTURE_MARGIN: f32 = 0.125;
+const HOME_CROWN_TEXTURE_CONTENT: f32 = 1.0 - 2.0 * HOME_CROWN_TEXTURE_MARGIN;
 const PHALANX_DRONE_COUNT: usize = 3;
 const PHALANX_DRONE_CYCLE_SECONDS: f32 = 11.0;
 const RANGE_MARKER_CYCLE_SECONDS: f32 = 7.0;
@@ -353,6 +360,76 @@ pub struct PlanetNameCmp;
 /// Crown attached to the local home planet's name, inheriting its visibility.
 pub(crate) struct HomeCrownCmp;
 
+/// Rasterizes the shared crown silhouette with mipmaps so its edges stay smooth at map zooms.
+fn home_crown_image() -> Image {
+    let vertices = HOME_CROWN_VERTICES.map(Vec2::from_array);
+    let mut side = HOME_CROWN_TEXTURE_SIZE;
+    let mut alpha = Vec::with_capacity(side * side);
+    for y in 0..side {
+        for x in 0..side {
+            let point = Vec2::new(x as f32 + 0.5, side as f32 - y as f32 - 0.5) / side as f32;
+            let point =
+                (point - Vec2::splat(HOME_CROWN_TEXTURE_MARGIN)) / HOME_CROWN_TEXTURE_CONTENT;
+            let inside = HOME_CROWN_INDICES.chunks_exact(3).any(|triangle| {
+                let [a, b, c] = [
+                    vertices[triangle[0] as usize],
+                    vertices[triangle[1] as usize],
+                    vertices[triangle[2] as usize],
+                ];
+                (b - a).perp_dot(point - a) >= 0.0
+                    && (c - b).perp_dot(point - b) >= 0.0
+                    && (a - c).perp_dot(point - c) >= 0.0
+            });
+            alpha.push(if inside {
+                255_u8
+            } else {
+                0
+            });
+        }
+    }
+
+    let mut data = Vec::new();
+    let mut mip_level_count = 1;
+    loop {
+        for &coverage in &alpha {
+            data.extend([255, 255, 255, coverage]);
+        }
+        if side == 1 {
+            break;
+        }
+        let half = side / 2;
+        let mut next = Vec::with_capacity(half * half);
+        for y in 0..half {
+            for x in 0..half {
+                let i = (y * side + x) * 2;
+                let coverage = u16::from(alpha[i])
+                    + u16::from(alpha[i + 1])
+                    + u16::from(alpha[i + side])
+                    + u16::from(alpha[i + side + 1]);
+                next.push(((coverage + 2) / 4) as u8);
+            }
+        }
+        alpha = next;
+        side = half;
+        mip_level_count += 1;
+    }
+
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: HOME_CROWN_TEXTURE_SIZE as u32,
+            height: HOME_CROWN_TEXTURE_SIZE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = mip_level_count;
+    image.sampler = ImageSampler::linear();
+    image
+}
+
 /// Keeps the single home marker attached to the currently projected player's planet name.
 ///
 /// Local Practice can change the projected player without rebuilding the map entities, so the
@@ -387,7 +464,8 @@ pub(crate) fn position_home_crown(
 ) {
     for (parent, mut transform) in &mut crowns {
         if let Ok(layout) = names.get(parent.parent()) {
-            transform.translation.x = -layout.size.x * 0.5 - TITLE_TEXT_SIZE * 0.7;
+            transform.translation.x =
+                -layout.size.x * 0.5 - TITLE_TEXT_SIZE * 0.7 / PLANET_NAME_RASTER_SCALE;
         }
     }
 }
@@ -2040,6 +2118,13 @@ fn spawn_solar_star(commands: &mut Commands, assets: &WorldAssets, map: &Map) {
 
 /// Selects a planet without moving the camera and updates eligible worlds' mission origin.
 pub(crate) fn select_planet(planet: &Planet, state: &mut UiState, player: &Player) {
+    if planet.terraforming.is_some() {
+        state.planet_selected = None;
+        state.focus_planet = Some(planet.id);
+        state.focus_position = None;
+        state.focus_zoom = None;
+        return;
+    }
     state.planet_selected = Some(planet.id);
     state.focus_planet = None;
     state.focus_position = None;
@@ -2076,6 +2161,7 @@ pub fn draw_map(
     player: Res<Player>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     assets: Res<WorldAssets>,
 ) {
     let (mut camera_t, mut projection) = camera.into_inner();
@@ -2230,10 +2316,11 @@ pub fn draw_map(
                 },
                 MapCmp,
             ))
-            .observe(cursor::<Over>(SystemCursorIcon::Pointer))
             .observe(cursor::<Out>(SystemCursorIcon::Default))
-            .observe(move |_: On<Pointer<Over>>, mut state: ResMut<UiState>| {
+            .observe(move |_: On<Pointer<Over>>, mut state: ResMut<UiState>, mut commands: Commands, map: Res<Map>, window: Single<Entity, With<Window>>| {
                 state.planet_hover = Some(planet_id);
+                let icon = if map.get(planet_id).terraforming.is_some() { SystemCursorIcon::Default } else { SystemCursorIcon::Pointer };
+                commands.entity(*window).insert(CursorIcon::from(icon));
             })
             .observe(|_: On<Pointer<Out>>, mut state: ResMut<UiState>| {
                 state.planet_hover = None;
@@ -2267,6 +2354,9 @@ pub fn draw_map(
                     }
                     let planet = map.get(planet_id);
                     if event.button == PointerButton::Primary {
+                        if planet.terraforming.is_some() {
+                            return;
+                        }
                         select_planet(planet, &mut state, &player);
                         if player.owns(planet) || (planet.is_moon() && player.controls(planet)) {
                             settings.show_menu = true;
@@ -2301,41 +2391,28 @@ pub fn draw_map(
                     Text2d::new(&planet.name),
                     TextFont {
                         font: assets.font("bold").into(),
-                        font_size: TITLE_TEXT_SIZE.into(),
+                        font_size: (TITLE_TEXT_SIZE / PLANET_NAME_RASTER_SCALE).into(),
                         ..default()
                     },
                     TextColor(WHITE.into()),
-                    Transform::from_xyz(0., planet.size() * 0.7, 0.9),
+                    Transform::from_xyz(0., planet.size() * 0.7, 0.9).with_scale(Vec3::new(
+                        PLANET_NAME_RASTER_SCALE,
+                        PLANET_NAME_RASTER_SCALE,
+                        1.0,
+                    )),
                     Pickable::IGNORE,
                     PlanetNameCmp,
                 ));
                 if planet.id == player.home_planet {
                     name.with_children(|label| {
                         label.spawn((
-                            Mesh2d(
-                                meshes.add(
-                                    Mesh::new(
-                                        PrimitiveTopology::TriangleList,
-                                        RenderAssetUsages::default(),
-                                    )
-                                    .with_inserted_attribute(
-                                        Mesh::ATTRIBUTE_POSITION,
-                                        HOME_CROWN_VERTICES
-                                            .map(|[x, y]| {
-                                                [
-                                                    (x - 0.5) * TITLE_TEXT_SIZE,
-                                                    (y - 0.5) * TITLE_TEXT_SIZE * 0.8,
-                                                    0.0,
-                                                ]
-                                            })
-                                            .to_vec(),
-                                    )
-                                    .with_inserted_indices(
-                                        Indices::U32(HOME_CROWN_INDICES.to_vec()),
-                                    ),
-                                ),
-                            ),
-                            MeshMaterial2d(materials.add(ColorMaterial::from(HOME_PLANET_COLOR))),
+                            Sprite {
+                                image: images.add(home_crown_image()),
+                                color: HOME_PLANET_COLOR,
+                                custom_size: Some(Vec2::new(1.0, 0.8) * TITLE_TEXT_SIZE
+                                    / (PLANET_NAME_RASTER_SCALE * HOME_CROWN_TEXTURE_CONTENT)),
+                                ..default()
+                            },
                             Transform::from_xyz(0., 0., 0.01),
                             HomeCrownCmp,
                             Pickable::IGNORE,
@@ -3335,7 +3412,10 @@ pub fn update_planet_info(
                     },
                 };
 
-                *icon_v = if visible && !planet.is_destroyed {
+                *icon_v = if visible
+                    && !planet.is_destroyed
+                    && (!icon.on_units() || planet.terraforming.is_none())
+                {
                     visible_icons.push(child);
                     Visibility::Inherited
                 } else {
@@ -3352,7 +3432,10 @@ pub fn update_planet_info(
                 };
             }
             if let Ok(mut visibility) = resources_q.get_mut(child) {
-                *visibility = if (hovered || settings.show_info) && !planet.is_destroyed {
+                *visibility = if (hovered || settings.show_info)
+                    && !planet.is_destroyed
+                    && planet.terraforming.is_none()
+                {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
@@ -3384,15 +3467,14 @@ pub fn update_planet_info(
         if visible_icons.is_empty() {
             continue;
         }
-        // Center the first column against the world and fill it before wrapping.
+        // Start at the top of the world and fill each column downward before wrapping.
         // The first column overlaps the sprite and adjacent hit areas touch, keeping hover open.
         let rows_per_column = if planet.is_moon() {
             4
         } else {
             5
         };
-        let rows = visible_icons.len().min(rows_per_column);
-        let top = (rows - 1) as f32 * Icon::SIZE * 0.5;
+        let top = planet.size() * 0.4;
         let left = planet.size() * 0.45;
         for (index, &entity) in visible_icons.iter().enumerate() {
             if let Ok((_, mut transform, _)) = icon_q.get_mut(entity) {

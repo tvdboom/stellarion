@@ -492,7 +492,10 @@ impl MissionReport {
 
     /// Both combat armies remain after the bounded round limit; neither side conquered the world.
     pub fn is_stalemate(&self) -> bool {
-        !self.is_patrol_contact()
+        // Colonization of a friendly controlled world docks without fighting its garrison.
+        !(self.is_patrol_contact()
+            || (self.mission.objective == Icon::Colonize
+                && self.planet.controlled == Some(self.mission.owner)))
             && (self.is_space_fauna_encounter()
                 || matches!(
                     self.mission.objective,

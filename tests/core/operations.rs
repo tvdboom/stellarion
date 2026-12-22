@@ -25,9 +25,8 @@ fn extraction_modes_scale_each_resource_and_queued_levels_independently() {
     assert_eq!(EnergyGrid::for_player_next_turn(1, &model.map).demand, 11);
     let planet = model.map.get_mut(home);
     planet.army.insert(Unit::Building(Building::Terraformer), 1);
-    planet.terraformer_focus = Some(ResourceName::Metal);
-    // Terraformer's normal 222 Metal is boosted once to 333.
-    assert_eq!(planet.resource_production(), Resources::new(333, 0, 109));
+    // Building the complex alone no longer changes any extraction rate.
+    assert_eq!(planet.resource_production(), Resources::new(303, 0, 122));
     assert_eq!(MineMode::Intensive.output(usize::MAX), usize::MAX);
 }
 

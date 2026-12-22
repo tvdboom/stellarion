@@ -48,6 +48,7 @@ between desktop and WebAssembly. Multiplayer uses Supabase and a mock backend.
 | `src/core/patrols.rs` | Patrol zones, operating fuel, return rules, and deterministic space interception |
 | `src/core/sabotage.rs` | Probe sabotage, known orbital targets, and one-turn infrastructure outages |
 | `src/core/expeditions.rs` | Expeditions, distance-based discovery odds, cargo capacity, rewards, and physical returns |
+| `src/core/terraforming.rs`, `src/core/map/terraforming.rs` | Energy-intensive planet transformations, operation restrictions, deterministic resource rerolls, and public map effects |
 | `src/core/patrol_visuals.rs` | Client-only patrol flight, wakes, and animated coverage borders |
 | `src/core/interception.rs`, `src/core/map/interception.rs` | Fixed targeted rendezvous, deterministic space combat, and report-driven dogfight animation |
 | `src/multiplayer/` | Backend contract, transport models, Supabase RPCs, mock storage, recovery, client coordination, Realtime |

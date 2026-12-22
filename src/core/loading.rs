@@ -1,5 +1,7 @@
 //! Bridges deferred asset completion and canonical multiplayer state into Bevy resources.
 
+use std::time::Duration;
+
 use bevy::prelude::*;
 
 use crate::core::assets::{GameplayAssetState, WorldAssets, GAMEPLAY_ASSET_LOAD_FAILURE};
@@ -11,6 +13,7 @@ use crate::core::map::model::Map;
 use crate::core::map::orbital_railgun::OrbitalStrikes;
 use crate::core::map::planet::PlanetId;
 use crate::core::map::systems::PublicStructure;
+use crate::core::map::terraforming::REVEAL_TOAST_SECONDS;
 use crate::core::messages::{MessageAction, MessageMsg};
 use crate::core::missions::Missions;
 use crate::core::settings::Settings;
@@ -24,6 +27,7 @@ use crate::multiplayer::client::{
     RefreshTurnDraft,
 };
 use crate::multiplayer::model::GameMembership;
+use crate::utils::NameFromEnum;
 
 impl PublicStructure {
     fn label(self) -> &'static str {
@@ -133,6 +137,20 @@ pub fn finish_gameplay_loading(
     }
 }
 
+/// Restores current-turn public project announcements when joining or resuming a game.
+pub(crate) fn announce_initial_terraforming(
+    session: Res<MultiplayerSession>,
+    mut messages: MessageWriter<MessageMsg>,
+) {
+    if let (Some(record), Some(member)) = (&session.active_game, &session.membership) {
+        for notification in
+            terraforming_notifications(None, &record.persisted.state, member.player_id)
+        {
+            messages.write(notification);
+        }
+    }
+}
+
 /// Replaces an already-visible turn projection without leaving the gameplay state.
 pub fn refresh_gameplay_projection(
     mut refresh: MessageReader<RefreshGameplayProjection>,
@@ -226,6 +244,26 @@ pub fn refresh_gameplay_projection(
     } else {
         Vec::new()
     };
+    let terraforming_notifications = if present_turn {
+        session.active_game.as_ref().zip(session.membership.as_ref()).map_or_else(
+            Vec::new,
+            |(record, member)| {
+                if matches!(refresh_kind, RefreshGameplayProjection::CanonicalTurn)
+                    && record.persisted.state.turn <= previous_turn
+                {
+                    Vec::new()
+                } else {
+                    terraforming_notifications(
+                        previous_map.as_deref(),
+                        &record.persisted.state,
+                        member.player_id,
+                    )
+                }
+            },
+        )
+    } else {
+        Vec::new()
+    };
     if install_gameplay_projection(
         &mut commands,
         &session,
@@ -258,6 +296,9 @@ pub fn refresh_gameplay_projection(
         for notification in railgun_notifications {
             messages.write(notification);
         }
+        for notification in terraforming_notifications {
+            messages.write(notification);
+        }
         for notification in public_destruction_notifications {
             messages.write(notification);
         }
@@ -266,6 +307,57 @@ pub fn refresh_gameplay_projection(
             structure_changes.write(change);
         }
     }
+}
+
+/// Announces resolved projects from the canonical snapshot, never private draft orders.
+fn terraforming_notifications(
+    previous: Option<&Map>,
+    current: &GameModel,
+    player_id: PlayerId,
+) -> Vec<MessageMsg> {
+    let mut notifications = Vec::new();
+    for planet in &current.map.planets {
+        if let Some(project) = planet
+            .terraforming
+            .filter(|project| project.ordered_turn.saturating_add(1) == current.turn)
+        {
+            if project.owner != player_id {
+                notifications.push(
+                    MessageMsg::info(format!("Planet {} is being terraformed.", planet.name))
+                        .with_action(MessageAction::FocusPlanet(planet.id)),
+                );
+            }
+        }
+        if let Some(completion) =
+            planet.terraforming_completion.filter(|completion| completion.turn == current.turn)
+        {
+            if completion.owner == player_id {
+                notifications.push(
+                    MessageMsg::info(format!(
+                        "Planet {} has been terraformed to {}.",
+                        planet.name,
+                        planet.kind.to_name()
+                    ))
+                    .with_action(MessageAction::FocusTerraformedPlanet(planet.id))
+                    .with_duration(Duration::from_secs(REVEAL_TOAST_SECONDS)),
+                );
+            }
+        } else if planet.terraforming.is_none()
+            && previous
+                .and_then(|map| map.try_get(planet.id))
+                .and_then(|prior| prior.terraforming)
+                .is_some_and(|project| {
+                    project.owner == player_id
+                        && project.ordered_turn < current.turn.saturating_sub(1)
+                })
+        {
+            notifications.push(MessageMsg::warning(format!(
+                "Terraforming on planet {} has stopped.",
+                planet.name
+            )));
+        }
+    }
+    notifications
 }
 
 /// Announces opponents who lost their home world during an otherwise continuing match.

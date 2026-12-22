@@ -231,6 +231,7 @@ pub(crate) fn recycler_sources_with_asteroid_targets(
 ) -> BTreeMap<PlanetId, RecyclerSource> {
     map.planets()
         .into_iter()
+        .filter(|planet| planet.terraforming.is_none())
         .filter_map(|planet| {
             let source = if let Some(site) = debris.get(&planet.id) {
                 Some(RecyclerSource::Debris {

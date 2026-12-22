@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::core::map::planet::{ShieldOverloadState, SolarBand};
+use crate::core::map::planet::{PlanetKind, ShieldOverloadState, SolarBand};
 use crate::core::simulation::{GameModel, GameRules};
 use crate::core::units::Description;
 use strum::IntoEnumIterator;
@@ -11,7 +11,6 @@ fn every_building_has_one_authoritative_per_level_energy_value() {
         Building::MetalMine,
         Building::CrystalMine,
         Building::DeuteriumSynthesizer,
-        Building::Terraformer,
         Building::SensorPhalanx,
         Building::PlanetaryShield,
         Building::Laboratory,
@@ -137,7 +136,7 @@ fn fully_developed_planet_balance_follows_its_solar_band() {
             EnergyGrid::for_world(&game.map, game.map.get(planet_id)),
             EnergyGrid {
                 supply: expected_supply,
-                demand: 54,
+                demand: 49,
             },
             "{band:?}",
         );
@@ -221,7 +220,7 @@ fn lunar_laboratory_and_orbital_radar_consume_one_energy_per_level() {
 }
 
 #[test]
-fn terraformer_consumes_one_energy_per_level() {
+fn terraformer_is_idle_until_a_project_draws_level_scaled_energy() {
     let mut game = GameModel::new([44; 32], GameRules::default()).unwrap();
     let player = game.players[0].id;
     for planet in &mut game.map.planets {
@@ -232,15 +231,28 @@ fn terraformer_consumes_one_energy_per_level() {
     let planet = game.map.planets.iter_mut().find(|planet| !planet.is_moon()).unwrap();
     planet.colonize(player);
     planet.army.clear();
-    planet.army.insert(Unit::Building(Building::Terraformer), 4);
+    let id = planet.id;
+    planet.army.insert(Unit::Building(Building::Terraformer), 5);
 
     assert_eq!(
         EnergyGrid::for_player(player, &game.map),
         EnergyGrid {
             supply: 0,
-            demand: 4
+            demand: 0
         }
     );
+    let target =
+        PlanetKind::PLANETS.into_iter().find(|kind| *kind != game.map.get(id).kind).unwrap();
+    for (level, demand) in [(1, 6), (2, 5), (3, 4), (4, 3), (5, 2)] {
+        game.map.get_mut(id).terraforming = Some(TerraformingProject {
+            owner: player,
+            target,
+            ordered_turn: 1,
+            level,
+        });
+        assert_eq!(EnergyGrid::for_player(player, &game.map).demand, demand);
+        assert_eq!(EnergyGrid::for_player_next_turn(player, &game.map).demand, demand);
+    }
 }
 
 #[test]

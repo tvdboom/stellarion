@@ -12,12 +12,12 @@ use crate::core::combat::plan::BattlePlan;
 use crate::core::combat::report::combat_fleet_strength;
 use crate::core::constants::{
     FACTORY_PRODUCTION_FACTOR, JUMP_GATE_CAPACITY_PER_LEVEL, PROBES_PER_PRODUCTION_LEVEL,
-    SHIPYARD_PRODUCTION_FACTOR, SILO_CAPACITY_FACTOR, TERRAFORMER_FOCUS_BONUS_PERCENT_PER_LEVEL,
-    TERRAFORMER_OTHER_PENALTY_PERCENT_PER_LEVEL,
+    SHIPYARD_PRODUCTION_FACTOR, SILO_CAPACITY_FACTOR,
 };
 use crate::core::identity::PlayerId;
-use crate::core::resources::{ResourceName, Resources};
+use crate::core::resources::Resources;
 use crate::core::sabotage::SabotageState;
+use crate::core::terraforming::{TerraformingCompletion, TerraformingProject};
 use crate::core::units::buildings::{Building, FleetWithdrawal};
 use crate::core::units::defense::Defense;
 use crate::core::units::operations::{BuildingOperations, SpaceDockMode};
@@ -311,6 +311,28 @@ pub enum PlanetKind {
 }
 
 impl PlanetKind {
+    /// Planet types that can be selected as a terraforming destination.
+    pub const PLANETS: [Self; 5] = [Self::Dry, Self::Gas, Self::Ice, Self::Metallic, Self::Water];
+
+    /// Generates all three base resource yields using the normal planetary distribution.
+    pub fn resource_yields<R: Rng + ?Sized>(self, factor: f32, rng: &mut R) -> Resources {
+        let low = 10.0..20.0;
+        let medium = 20.0..30.0;
+        let high = 30.0..40.0;
+        let ranges = match self {
+            Self::Dry | Self::Metallic => [&high, &low, &low],
+            Self::Gas => [&low, &low, &high],
+            Self::Ice => [&low, &high, &low],
+            Self::Water => [&medium, &medium, &low],
+            _ => return Resources::default(),
+        };
+        Resources::new(
+            (rng.random_range(ranges[0].clone()) * factor).round() as usize * 10,
+            (rng.random_range(ranges[1].clone()) * factor).round() as usize * 10,
+            (rng.random_range(ranges[2].clone()) * factor).round() as usize * 10,
+        )
+    }
+
     /// Returns every lunar visual kind.
     pub fn moons() -> &'static [Self] {
         &[
@@ -446,8 +468,12 @@ pub struct Planet {
 
     /// Persistent extraction, recovery, and Space Dock choices.
     pub operations: BuildingOperations,
-    /// Resource currently favored by this planet's Terraformer, or `None` while switched off.
-    pub terraformer_focus: Option<ResourceName>,
+    /// Ongoing planet-wide transformation, visible to all empires once the turn resolves.
+    #[serde(deserialize_with = "required_option")]
+    pub terraforming: Option<TerraformingProject>,
+    /// Most recent completed transformation, retained for one turn of public playback.
+    #[serde(deserialize_with = "required_option")]
+    pub terraforming_completion: Option<TerraformingCompletion>,
     /// Whether the stationed Command Relay is broadcasting deceptive telemetry.
     pub command_relay_active: bool,
     /// Current overload or cooldown state of this world's Planetary Shield.
@@ -521,10 +547,6 @@ impl Planet {
         rng: &mut R,
     ) -> Self {
         let (kind, resources) = if !is_moon {
-            let low = 10.0..20.0;
-            let medium = 20.0..30.0;
-            let high = 30.0..40.0;
-
             let roll = rng.random_range(0..100);
             let kind = match solar_band {
                 Some(SolarBand::Inner) if roll < 55 => PlanetKind::Dry,
@@ -537,27 +559,9 @@ impl Planet {
                 Some(SolarBand::Outer) if roll < 55 => PlanetKind::Gas,
                 Some(SolarBand::Outer) if roll < 90 => PlanetKind::Ice,
                 Some(SolarBand::Outer) => PlanetKind::Water,
-                None => [
-                    PlanetKind::Dry,
-                    PlanetKind::Gas,
-                    PlanetKind::Ice,
-                    PlanetKind::Metallic,
-                    PlanetKind::Water,
-                ][rng.random_range(0..5)],
+                None => PlanetKind::PLANETS[rng.random_range(0..PlanetKind::PLANETS.len())],
             };
-            let ranges = match kind {
-                PlanetKind::Dry | PlanetKind::Metallic => [&high, &low, &low],
-                PlanetKind::Gas => [&low, &low, &high],
-                PlanetKind::Ice => [&low, &high, &low],
-                PlanetKind::Water => [&medium, &medium, &low],
-                _ => unreachable!("lunar kind selected for a planet"),
-            };
-
-            let resources = Resources::new(
-                (rng.random_range(ranges[0].clone()) * resource_factor).round() as usize * 10,
-                (rng.random_range(ranges[1].clone()) * resource_factor).round() as usize * 10,
-                (rng.random_range(ranges[2].clone()) * resource_factor).round() as usize * 10,
-            );
+            let resources = kind.resource_yields(resource_factor, rng);
 
             (kind, resources)
         } else {
@@ -590,7 +594,8 @@ impl Planet {
             sabotage: Default::default(),
 
             operations: BuildingOperations::default(),
-            terraformer_focus: None,
+            terraforming: None,
+            terraforming_completion: None,
             command_relay_active: true,
             shield_overload: ShieldOverloadState::Ready,
             fleet_withdrawal: FleetWithdrawal::Off,
@@ -669,6 +674,7 @@ impl Planet {
 
     /// Removes invalid or zero-count unit entries from this planet.
     pub fn clean(&mut self) {
+        self.terraforming = None;
         self.raid_cache = Resources::default();
         self.battle_plan = BattlePlan::default();
         // Foreign survivors return home after controller cleanup; retain their orders
@@ -689,6 +695,9 @@ impl Planet {
     /// Claims this planet for a player and initializes empty-world infrastructure.
     pub fn colonize(&mut self, player_id: PlayerId) {
         self.raid_cache = Resources::default();
+        if self.terraforming.is_some_and(|project| project.owner != player_id) {
+            self.terraforming = None;
+        }
         if self.controlled != Some(player_id) {
             self.battle_plan = BattlePlan::default();
             self.protector_battle_plans.clear();
@@ -712,6 +721,9 @@ impl Planet {
     /// Transfers control to another player.
     pub fn control(&mut self, player_id: PlayerId) {
         self.raid_cache = Resources::default();
+        if self.terraforming.is_some_and(|project| project.owner != player_id) {
+            self.terraforming = None;
+        }
         if self.controlled != Some(player_id) {
             self.battle_plan = BattlePlan::default();
             self.protector_battle_plans.clear();
@@ -727,6 +739,7 @@ impl Planet {
 
     /// Removes ownership and owner-only infrastructure from this planet.
     pub fn abandon(&mut self) {
+        self.terraforming = None;
         self.raid_cache = Resources::default();
         self.shield_overload = ShieldOverloadState::Ready;
         self.operations.space_dock = Default::default();
@@ -780,6 +793,9 @@ impl Planet {
 
     /// Moves all queued units into the stationed army with saturating counts.
     pub fn produce(&mut self) {
+        if self.terraforming.is_some() {
+            return;
+        }
         let is_moon = self.is_moon();
         for unit in self.buy.drain(..) {
             if let Unit::Building(building) = unit {
@@ -844,7 +860,10 @@ impl Planet {
 
     /// Computes resource production for the current owned worlds.
     pub fn resource_production(&self) -> Resources {
-        let mut production = Resources::new(
+        if self.terraforming.is_some() {
+            return Resources::default();
+        }
+        let production = Resources::new(
             self.resources
                 .metal
                 .saturating_mul(self.army.amount(&Unit::Building(Building::MetalMine))),
@@ -855,28 +874,6 @@ impl Planet {
                 .deuterium
                 .saturating_mul(self.army.amount(&Unit::Building(Building::DeuteriumSynthesizer))),
         );
-        let terraformer =
-            self.army.amount(&Unit::Building(Building::Terraformer)).min(Building::MAX_LEVEL);
-        if terraformer == 0 {
-            return self.operations.mine_output(production);
-        }
-        let Some(focus) = self.terraformer_focus else {
-            return self.operations.mine_output(production);
-        };
-        for resource in [ResourceName::Metal, ResourceName::Crystal, ResourceName::Deuterium] {
-            let percent = if resource == focus {
-                100usize.saturating_add(
-                    TERRAFORMER_FOCUS_BONUS_PERCENT_PER_LEVEL.saturating_mul(terraformer),
-                )
-            } else {
-                100usize.saturating_sub(
-                    TERRAFORMER_OTHER_PENALTY_PERCENT_PER_LEVEL.saturating_mul(terraformer),
-                )
-            };
-            let amount = production.get(&resource);
-            *production.get_mut(&resource) =
-                ((amount as u128 * percent as u128) / 100).min(usize::MAX as u128) as usize;
-        }
         self.operations.mine_output(production)
     }
 
@@ -1147,7 +1144,8 @@ impl Planet {
         self.protection_permissions.clear();
         self.buy = Vec::new();
         self.is_destroyed = true;
-        self.terraformer_focus = None;
+        self.terraforming = None;
+        self.terraforming_completion = None;
         self.command_relay_active = true;
         self.sabotage = Default::default();
         self.shield_overload = ShieldOverloadState::Ready;

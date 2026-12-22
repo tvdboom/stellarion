@@ -6,6 +6,7 @@ use crate::core::combat::plan::CombatTactic;
 use crate::core::constants::{PS_OVERLOAD_BONUS_PERCENT_PER_LEVEL, PS_OVERLOAD_ENERGY_COST};
 use crate::core::map::planet::ShieldOverloadState;
 use crate::core::orders::conversion_output;
+use crate::core::terraforming::TerraformingProject;
 use crate::core::ui::utils::sized_image_tile_button;
 use crate::core::units::buildings::FleetWithdrawal;
 use crate::core::units::operations::{
@@ -15,6 +16,7 @@ use crate::core::units::operations::{
 const TACTIC_AFFINITY_TITLE: &str = "Tactic Affinity";
 const TACTIC_AFFINITY_DESCRIPTION: &str = "How well this unit fits each tactic. Against a \
     tactic it counters, a fleet gains up to 15% weapon damage, scaled by its affinity.";
+const COST_IMAGE_SIZE: egui::Vec2 = egui::vec2(50.0, 35.0);
 
 /// Formats the resource output confirmed by a laboratory conversion.
 pub(super) fn conversion_success_message(gain: usize, resource: ResourceName) -> MessageMsg {
@@ -54,7 +56,7 @@ fn image_tile_button(ui: &mut Ui, image: egui::TextureId, selected: bool) -> Res
     sized_image_tile_button(ui, image, selected, egui::vec2(74.0, 50.0))
 }
 
-/// Draws one Terraformer or Laboratory resource tile.
+/// Draws one resource selection tile.
 fn resource_tile_button(
     ui: &mut Ui,
     images: &ImageIds,
@@ -296,14 +298,14 @@ pub(super) fn draw_unit_hover(
 
                 for resource in ResourceName::iter() {
                     let price = unit.price().get(&resource);
-                    ui.add_image(images.get(resource.to_lowername()), [50., 35.]);
+                    ui.add_image(images.get(resource.to_lowername()), COST_IMAGE_SIZE);
                     ui.label(price.to_string());
                     ui.add_space(30.);
                 }
 
                 let energy = EnergyGrid::for_operating_unit(planet, *unit, solar_band);
                 if unit.is_building() || energy != EnergyGrid::default() {
-                    ui.add_image(images.get("energy"), [50., 35.]);
+                    ui.add_image(images.get("energy"), COST_IMAGE_SIZE);
                     ui.label(if energy.supply > 0 {
                         format!("+{}", energy.supply)
                     } else {
@@ -478,33 +480,19 @@ pub(super) fn draw_unit_hover(
                     });
                 });
             } else if *unit == Unit::Building(Building::Terraformer)
-                && (count > 0 || planet.buy.contains(unit))
+                && count > 0
+                && planet.terraforming.is_none()
+                && player.owns(planet)
+                && player.controls(planet)
             {
                 draw_unit_hover_section(ui, |ui| {
-                    ui.small("Resource focus");
-                    ui.add_space(6.);
-                    ui.horizontal(|ui| {
-                        for focus in [
-                            None,
-                            Some(ResourceName::Metal),
-                            Some(ResourceName::Crystal),
-                            Some(ResourceName::Deuterium),
-                        ] {
-                            let selected = planet.terraformer_focus == focus;
-                            let response = resource_tile_button(ui, images, focus, selected);
-                            if !selected
-                                && response.clicked()
-                                && pending.push(TurnCommand::SetTerraformerFocus {
-                                    planet_id: planet.id,
-                                    resource: focus,
-                                })
-                            {
-                                planet.terraformer_focus = focus;
-                                set_ui_sound(ui.ctx(), Some(SoundEffect::Button));
-                            }
-                        }
-                    });
+                    draw_terraforming_project(ui, planet, player, pending, images);
                 });
+                if planet.terraforming.is_some() {
+                    state.planet_selected = None;
+                    state.focus_planet = Some(planet.id);
+                    state.to_selected = true;
+                }
             } else if *unit == Unit::Building(Building::ColonialAdministration)
                 && count > 0
                 && player.owns(planet)
@@ -574,6 +562,80 @@ pub(super) fn draw_unit_hover(
             }
         });
     });
+}
+
+pub(super) fn draw_terraforming_project(
+    ui: &mut Ui,
+    planet: &mut Planet,
+    player: &mut Player,
+    pending: &mut PendingTurnCommands,
+    images: &ImageIds,
+) {
+    let level = planet.army.amount(&Unit::Building(Building::Terraformer)).min(Building::MAX_LEVEL);
+    if level == 0 || planet.terraforming.is_some() {
+        return;
+    }
+    ui.add_enabled_ui(pending.can_accept_commands(), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for target in PlanetKind::PLANETS.into_iter().filter(|target| *target != planet.kind) {
+                let response = image_tile_button(ui, images.get(target.to_lowername()), false);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Button,
+                        ui.is_enabled(),
+                        false,
+                        target.to_name(),
+                    )
+                });
+                let hover = |ui: &mut Ui| draw_terraforming_target_hover(ui, target, level, images);
+                let response = response.on_hover_ui(hover).on_disabled_hover_ui(hover);
+                if response.clicked()
+                    && pending.push(TurnCommand::StartTerraforming {
+                        planet_id: planet.id,
+                        target,
+                    })
+                {
+                    planet.terraforming = Some(TerraformingProject {
+                        owner: player.id,
+                        target,
+                        ordered_turn: pending.turn,
+                        level,
+                    });
+                    set_ui_sound(ui.ctx(), Some(SoundEffect::Button));
+                    break;
+                }
+            }
+        });
+    });
+}
+
+fn draw_terraforming_target_hover(
+    ui: &mut Ui,
+    target: PlanetKind,
+    level: usize,
+    images: &ImageIds,
+) {
+    ui.set_max_width(320.0);
+    ui.label(RichText::new(target.to_name()).strong().size(18.0));
+    ui.separator();
+    ui.small(target.description());
+    ui.add_space(6.0);
+    let icon_size = COST_IMAGE_SIZE;
+    let row_height = icon_size.y.max(ui.text_style_height(&egui::TextStyle::Body));
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), row_height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (energy_rect, _) = ui.allocate_exact_size(icon_size, Sense::hover());
+            paint_bordered_resource_image(ui, images.get("energy"), energy_rect, 2.0);
+            ui.label(TerraformingProject::energy_cost(level).to_string());
+            ui.add_space(16.0);
+            let (turn_rect, _) = ui.allocate_exact_size(icon_size, Sense::hover());
+            paint_bordered_resource_image(ui, images.get("turn"), turn_rect, 2.0);
+            ui.label(TerraformingProject::duration(level).to_string());
+        },
+    );
 }
 
 #[cfg(test)]
@@ -655,7 +717,7 @@ pub(super) fn draw_mine_mode(
     });
 }
 
-/// Uses the Terraformer resource tiles for bulk and selective recovery.
+/// Uses resource selection tiles for bulk and selective recovery.
 pub(super) fn draw_recycler_focus(
     ui: &mut Ui,
     planet: &mut Planet,
@@ -898,7 +960,7 @@ pub(super) fn draw_planetary_shield_overload(
     });
 }
 
-/// Draws one withdrawal stance with the same tile treatment as Terraformer focus.
+/// Draws one withdrawal stance using the shared building-control tile style.
 fn fleet_withdrawal_button(
     ui: &mut Ui,
     images: &ImageIds,
@@ -986,6 +1048,9 @@ pub(super) fn draw_shop(
     message: &mut MessageWriter<MessageMsg>,
     images: &ImageIds,
 ) {
+    if planet.terraforming.is_some() {
+        return;
+    }
     ui.spacing_mut().item_spacing = emath::Vec2::new(4., 4.);
 
     ui.add_space(4.);

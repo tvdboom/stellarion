@@ -3,7 +3,7 @@ use rand::SeedableRng;
 use super::*;
 
 use crate::core::map::planet::{PlanetKind, ShieldOverloadState};
-use crate::core::resources::{ResourceName, Resources};
+use crate::core::resources::Resources;
 use crate::core::units::defense::Defense;
 use crate::core::units::operations::SpaceDockMode;
 use crate::core::units::ships::Ship;
@@ -172,7 +172,8 @@ fn zero_damage_stalemate_terminates() {
         sabotage: Default::default(),
 
         operations: Default::default(),
-        terraformer_focus: Some(ResourceName::Metal),
+        terraforming: None,
+        terraforming_completion: None,
         command_relay_active: true,
         shield_overload: Default::default(),
         fleet_withdrawal: Default::default(),
@@ -630,7 +631,8 @@ fn salvage_report(surviving_crawlers: usize) -> MissionReport {
         sabotage: Default::default(),
 
         operations: Default::default(),
-        terraformer_focus: Some(ResourceName::Metal),
+        terraforming: None,
+        terraforming_completion: None,
         command_relay_active: true,
         shield_overload: Default::default(),
         fleet_withdrawal: Default::default(),

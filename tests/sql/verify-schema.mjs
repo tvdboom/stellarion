@@ -194,6 +194,30 @@ for (const kind of ["send_mission", "set_battle_plan", "set_mission_battle_plan"
   }
 }
 console.log("All Rust battle plans, required snapshot/report orders, and malformed command rejection passed.");
+const terraforming = fixtures.terraforming_game;
+for (const snapshot of [terraforming.started, terraforming.completed, terraforming.fast_completed]) {
+  await db.query("select public.stellarion_validate_persisted($1, 2::smallint, 'active', $2)", [snapshot, snapshot.state.turn]);
+}
+const transformingPost = structuredClone(terraforming.started.state.map.planets[terraforming.home]);
+transformingPost.army.controller["Building(TradingPost)"] = 5;
+assert.equal((await db.query("select public.stellarion_trade_capacity($1, 1)::int as capacity", [transformingPost])).rows[0].capacity, 0);
+for (const [snapshot, corrupt] of [
+  [terraforming.started, planet => { delete planet.terraforming; }],
+  [terraforming.started, planet => { planet.terraforming.level = 6; }],
+  [terraforming.started, planet => { planet.terraforming.target = "Gray"; }],
+  [terraforming.completed, planet => { delete planet.terraforming_completion.previous_image; }],
+  [terraforming.fast_completed, planet => { delete planet.terraforming_completion.ordered_turn; }],
+]) {
+  const malformed = structuredClone(snapshot);
+  corrupt(malformed.state.map.planets[terraforming.home]);
+  await assert.rejects(db.query("select public.stellarion_validate_persisted($1, 2::smallint, 'active', $2)", [malformed, malformed.state.turn]), /STLR_INVALID_DATA:planet_terraforming/);
+}
+const terraformingSubmission = {...terraforming.submission, generation: 0};
+assert.equal((await db.query("select * from public.stellarion_submission_ids($1)", [terraformingSubmission])).rows.length, 1);
+const invalidTerraforming = structuredClone(terraformingSubmission);
+invalidTerraforming.commands[0].target = "Gray";
+await assert.rejects(db.query("select * from public.stellarion_submission_ids($1)", [invalidTerraforming]), /STLR_INVALID_DATA:terraforming_command/);
+console.log("Terraforming project, completion, and command payloads passed.");
 const interceptSnapshot = fixtures.intercept_game.draft;
 for (const snapshot of [interceptSnapshot, ...fixtures.intercept_game.turns.map(turn => turn.resolved)]) {
   await db.query("select public.stellarion_validate_persisted($1, 2::smallint, 'active', $2)", [snapshot, snapshot.state.turn]);

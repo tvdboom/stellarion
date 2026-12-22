@@ -14,6 +14,7 @@ use crate::core::combat::cinematic_ui::CombatView;
 use crate::core::constants::{MAX_ZOOM, MIN_ZOOM};
 use crate::core::map::scenery::CelestialKind;
 use crate::core::map::systems::{CelestialCmp, SolarStarCmp};
+use crate::core::map::terraforming::TerraformingSoundSource;
 use crate::core::missions::Missions;
 use crate::core::settings::Settings;
 use crate::core::states::{AppState, AudioState, GameState};
@@ -145,12 +146,18 @@ const MISSION_HOVER_CLOSE_VOLUME: f32 = -6.0;
 const MISSION_HOVER_FAR_VOLUME: f32 = -30.0;
 const MISSION_HOVER_TWEEN: AudioTween = AudioTween::linear(Duration::from_millis(120));
 const STAR_AMBIENCE_MAX_VOLUME: f32 = -16.0;
-const STAR_AMBIENCE_SILENCE: f32 = -60.0;
+const PROXIMITY_AMBIENCE_SILENCE: f32 = -60.0;
 const STAR_AMBIENCE_NEAR_DISTANCE: f32 = 320.0;
 const STAR_AMBIENCE_FAR_DISTANCE: f32 = 1_350.0;
 const STAR_AMBIENCE_FULL_ZOOM: f32 = 0.6;
 const STAR_AMBIENCE_SILENT_ZOOM: f32 = 1.15;
-const STAR_AMBIENCE_TWEEN: AudioTween = AudioTween::linear(Duration::from_millis(350));
+const PROXIMITY_AMBIENCE_TWEEN: AudioTween = AudioTween::linear(Duration::from_millis(350));
+const TERRAFORMING_AMBIENCE_NAME: &str = "terraforming";
+const TERRAFORMING_CLOSE_VOLUME: f32 = -10.0;
+const TERRAFORMING_FAR_VOLUME: f32 = -30.0;
+// Measure the hearing radius in zoom-adjusted map pixels so it follows the visible world.
+const TERRAFORMING_NEAR_DISTANCE: f32 = 70.0;
+const TERRAFORMING_FAR_DISTANCE: f32 = 550.0;
 // Keep layered volleys audible without exhausting Kira's shared sound capacity.
 const MAX_COMBAT_SOUND_INSTANCES: usize = 10;
 
@@ -1030,9 +1037,9 @@ fn celestial_ambience_volume(camera: Vec2, zoom: f32, landmark: Vec2) -> f32 {
     let intensity = (1.0 - smooth_audio_falloff(zoom_progress))
         * (1.0 - smooth_audio_falloff(distance_progress));
     if intensity <= 0.001 {
-        STAR_AMBIENCE_SILENCE
+        PROXIMITY_AMBIENCE_SILENCE
     } else {
-        (STAR_AMBIENCE_MAX_VOLUME + 20.0 * intensity.log10()).max(STAR_AMBIENCE_SILENCE)
+        (STAR_AMBIENCE_MAX_VOLUME + 20.0 * intensity.log10()).max(PROXIMITY_AMBIENCE_SILENCE)
     }
 }
 
@@ -1075,18 +1082,104 @@ pub fn update_celestial_ambience_audio(
             None
         };
 
+    update_proximity_ambience(
+        STAR_AMBIENCE_NAME,
+        target_volume,
+        &settings,
+        &mut playing_audio,
+        &mut audio_instances,
+        &mut play,
+        &mut stop,
+        &mut last_volume,
+    );
+}
+
+fn terraforming_ambience_volume(camera: Vec2, zoom: f32, planet: Vec2, strength: f32) -> f32 {
+    let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    let zoom_progress = smooth_audio_falloff((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM));
+    let volume = TERRAFORMING_CLOSE_VOLUME
+        + (TERRAFORMING_FAR_VOLUME - TERRAFORMING_CLOSE_VOLUME) * zoom_progress;
+    let distance = camera.distance(planet) / zoom;
+    let falloff = (distance - TERRAFORMING_NEAR_DISTANCE)
+        / (TERRAFORMING_FAR_DISTANCE - TERRAFORMING_NEAR_DISTANCE);
+    let intensity = (1.0 - smooth_audio_falloff(falloff)) * strength.clamp(0.0, 1.0);
+    if intensity <= 0.001 {
+        PROXIMITY_AMBIENCE_SILENCE
+    } else {
+        (volume + 20.0 * intensity.log10()).max(PROXIMITY_AMBIENCE_SILENCE)
+    }
+}
+
+/// Mixes the strongest visible terraforming effect into a single zoom-sensitive ambience loop.
+pub(crate) fn update_terraforming_audio(
+    camera_q: Query<(&Transform, &Projection), With<MainCamera>>,
+    sources: Query<(&Transform, &TerraformingSoundSource)>,
+    settings: Res<Settings>,
+    app_state: Res<State<AppState>>,
+    game_state: Res<State<GameState>>,
+    mut playing_audio: ResMut<PlayingAudio>,
+    mut audio_instances: ResMut<Assets<AudioInstance>>,
+    mut play: MessageWriter<PlayAudioMsg>,
+    mut stop: MessageWriter<StopAudioMsg>,
+    mut last_volume: Local<Option<f32>>,
+) {
+    let target_volume = if settings.audio != AudioState::Mute
+        && *app_state.get() == AppState::Game
+        && *game_state.get() == GameState::Playing
+    {
+        camera_q.single().ok().and_then(|(camera, projection)| {
+            let Projection::Orthographic(projection) = projection else {
+                return None;
+            };
+            // A shared loop avoids stacking identical machinery sounds when several worlds
+            // are visible. The most audible world controls its gain, including reveal fades.
+            sources
+                .iter()
+                .map(|(planet, source)| {
+                    terraforming_ambience_volume(
+                        camera.translation.truncate(),
+                        projection.scale,
+                        planet.translation.truncate(),
+                        source.strength,
+                    )
+                })
+                .max_by(f32::total_cmp)
+        })
+    } else {
+        None
+    };
+    update_proximity_ambience(
+        TERRAFORMING_AMBIENCE_NAME,
+        target_volume,
+        &settings,
+        &mut playing_audio,
+        &mut audio_instances,
+        &mut play,
+        &mut stop,
+        &mut last_volume,
+    );
+}
+
+fn update_proximity_ambience(
+    name: &'static str,
+    target_volume: Option<f32>,
+    settings: &Settings,
+    playing_audio: &mut PlayingAudio,
+    audio_instances: &mut Assets<AudioInstance>,
+    play: &mut MessageWriter<PlayAudioMsg>,
+    stop: &mut MessageWriter<StopAudioMsg>,
+    last_volume: &mut Option<f32>,
+) {
     let Some(target_volume) = target_volume else {
-        if playing_audio.0.contains_key(STAR_AMBIENCE_NAME) {
-            stop.write(StopAudioMsg::new(STAR_AMBIENCE_NAME));
+        if playing_audio.0.contains_key(name) {
+            stop.write(StopAudioMsg::new(name));
         }
         *last_volume = None;
         return;
     };
 
-    let Some(handles) = playing_audio.0.get_mut(STAR_AMBIENCE_NAME) else {
-        let mut request = PlayAudioMsg::new(STAR_AMBIENCE_NAME).looped();
-        request.volume = STAR_AMBIENCE_SILENCE;
-        play.write(request);
+    let Some(handles) = playing_audio.0.get_mut(name) else {
+        play.write(PlayAudioMsg::new(name).looped().gain(PROXIMITY_AMBIENCE_SILENCE));
         *last_volume = None;
         return;
     };
@@ -1098,7 +1191,7 @@ pub fn update_celestial_ambience_audio(
                 handle.base_volume = target_volume;
                 instance.set_decibels(
                     output_volume(target_volume, settings.volume),
-                    STAR_AMBIENCE_TWEEN,
+                    PROXIMITY_AMBIENCE_TWEEN,
                 );
                 updated = true;
             }

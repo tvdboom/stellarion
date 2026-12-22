@@ -120,7 +120,11 @@ impl TradeAgreement {
 
 /// Returns a completed post's per-turn outgoing capacity.
 pub fn trading_post_capacity(planet: &Planet, player_id: PlayerId) -> usize {
-    if planet.is_destroyed || planet.is_moon() || planet.owned != Some(player_id) {
+    if planet.is_destroyed
+        || planet.terraforming.is_some()
+        || planet.is_moon()
+        || planet.owned != Some(player_id)
+    {
         return 0;
     }
     planet
@@ -132,7 +136,11 @@ pub fn trading_post_capacity(planet: &Planet, player_id: PlayerId) -> usize {
 
 /// Returns the center-to-center reach of an owned, completed Trading Post in AU.
 pub fn trading_post_range(planet: &Planet, player_id: PlayerId) -> f32 {
-    if planet.is_destroyed || planet.is_moon() || planet.owned != Some(player_id) {
+    if planet.is_destroyed
+        || planet.terraforming.is_some()
+        || planet.is_moon()
+        || planet.owned != Some(player_id)
+    {
         return 0.0;
     }
     planet.army.amount(&Unit::Building(Building::TradingPost)).min(Building::MAX_LEVEL) as f32

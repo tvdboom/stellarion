@@ -26,6 +26,9 @@ mod raid_missions;
 #[path = "operations.rs"]
 mod operations;
 
+#[path = "terraforming.rs"]
+mod terraforming;
+
 #[path = "senate.rs"]
 mod senate;
 
@@ -2606,6 +2609,64 @@ fn departing_planets_and_moons_release_control_only_when_vacant() {
 }
 
 #[test]
+fn escorted_colonization_mission_claims_a_conquered_planet() {
+    let mut model = started_model(2);
+    let owner = model.players[0].id;
+    let origin = model.players[0].home_planet;
+    let destination =
+        model.map.planets().into_iter().find(|planet| planet.controlled.is_none()).unwrap().id;
+    let position = model.map.get(destination).position;
+    let fighter = Unit::Ship(Ship::LightFighter);
+    let colony_ship = Unit::colony_ship();
+    model.players[0].resources.deuterium = 100_000;
+    model.map.get_mut(origin).army.insert(fighter, 5);
+    model.map.get_mut(origin).army.insert(colony_ship, 2);
+
+    for (id, objective, army) in [
+        (71, Icon::Attack, Army::from([(fighter, 3)])),
+        (72, Icon::Colonize, Army::from([(fighter, 2), (colony_ship, 2)])),
+    ] {
+        apply_mission(
+            &mut model,
+            owner,
+            id,
+            origin,
+            destination,
+            objective,
+            &army,
+            BombingRaid::None,
+            false,
+            BattlePlan::default(),
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        model.missions[0].position = position;
+        empty_turn(&mut model);
+
+        let target = model.map.get(destination);
+        let report = model.players[0].reports.last().unwrap();
+        assert_eq!(target.controlled, Some(owner));
+        assert_eq!(report.winner(), Some(owner));
+        assert!(!report.is_stalemate());
+        assert!(model.missions.is_empty());
+        if objective == Icon::Attack {
+            assert_eq!(target.owned, None);
+            assert_eq!(target.army.amount(&fighter), 3);
+            assert!(!report.planet_colonized);
+        } else {
+            assert_eq!(target.owned, Some(owner));
+            assert_eq!(target.army.amount(&fighter), 5);
+            assert_eq!(target.army.amount(&colony_ship), 1);
+            assert!(report.planet_colonized);
+            assert_eq!(report.destination_owned, Some(owner));
+            assert!(target.has_buildings());
+        }
+    }
+}
+
+#[test]
 fn colonize_missions_preserve_intent_through_friendly_ownership_changes() {
     for (owned_midway, owned_on_arrival) in [(false, false), (true, false), (true, true)] {
         let mut model = started_model(2);
@@ -2847,59 +2908,35 @@ fn end_of_turn_recheck_redirects_every_mission_from_a_destroyed_destination() {
 }
 
 #[test]
-fn planet_configuration_commands_are_deterministic_and_require_completed_infrastructure() {
+fn command_relay_configuration_requires_owned_infrastructure() {
     let mut model = started_model(2);
     let player_id = model.players[0].id;
     let home = model.players[0].home_planet;
     let enemy_home = model.players[1].home_planet;
     let planet = model.map.get_mut(home);
-    planet.army.insert(Unit::Building(Building::Terraformer), 1);
     planet.army.insert(Unit::Building(Building::CommandRelay), 1);
 
     let preview = preview_commands(
         &model,
         player_id,
-        &[
-            TurnCommand::SetTerraformerFocus {
-                planet_id: home,
-                resource: Some(ResourceName::Deuterium),
-            },
-            TurnCommand::SetCommandRelay {
-                planet_id: home,
-                active: false,
-            },
-        ],
-    )
-    .unwrap();
-    assert_eq!(preview.map.get(home).terraformer_focus, Some(ResourceName::Deuterium));
-    assert!(!preview.map.get(home).command_relay_active);
-
-    let switched_off = preview_commands(
-        &preview,
-        player_id,
-        &[TurnCommand::SetTerraformerFocus {
+        &[TurnCommand::SetCommandRelay {
             planet_id: home,
-            resource: None,
+            active: false,
         }],
     )
     .unwrap();
-    assert_eq!(switched_off.map.get(home).terraformer_focus, None);
-
-    for command in [
-        TurnCommand::SetTerraformerFocus {
-            planet_id: enemy_home,
-            resource: Some(ResourceName::Crystal),
-        },
-        TurnCommand::SetCommandRelay {
-            planet_id: enemy_home,
-            active: false,
-        },
-    ] {
-        assert!(matches!(
-            preview_commands(&model, player_id, &[command]),
-            Err(GameError::InvalidCommand { .. })
-        ));
-    }
+    assert!(!preview.map.get(home).command_relay_active);
+    assert!(matches!(
+        preview_commands(
+            &model,
+            player_id,
+            &[TurnCommand::SetCommandRelay {
+                planet_id: enemy_home,
+                active: false,
+            }]
+        ),
+        Err(GameError::InvalidCommand { .. })
+    ));
 }
 
 #[test]

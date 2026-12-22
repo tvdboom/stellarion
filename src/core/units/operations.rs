@@ -231,7 +231,7 @@ pub struct BuildingOperations {
 }
 
 impl BuildingOperations {
-    /// Applies each extraction setting after the planet's Terraformer modifiers.
+    /// Applies each extraction setting to the planet's mine production.
     pub fn mine_output(&self, mut normal: Resources) -> Resources {
         for resource in [ResourceName::Metal, ResourceName::Crystal, ResourceName::Deuterium] {
             *normal.get_mut(&resource) = self.mine(resource).mode.output(normal.get(&resource));

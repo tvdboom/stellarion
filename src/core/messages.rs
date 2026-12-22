@@ -8,7 +8,7 @@ use bevy_egui::{egui, EguiContexts, EguiPrimaryContextPass};
 
 use crate::core::audio::PlayAudioMsg;
 use crate::core::combat::report::ReportId;
-use crate::core::constants::{MAX_ZOOM, MESSAGE_DURATION};
+use crate::core::constants::{MAX_ZOOM, MESSAGE_DURATION, MIN_ZOOM};
 use crate::core::loading_screen::LoadingScreen;
 use crate::core::map::icon::Icon;
 use crate::core::map::model::Map;
@@ -110,6 +110,8 @@ pub enum MessageAction {
     FocusColony(PlanetId),
     /// Centers the strategic map on a public world without opening its information panel.
     FocusPlanet(PlanetId),
+    /// Centers and zooms in on a completed transformation.
+    FocusTerraformedPlanet(PlanetId),
     /// Centers on the planet and highlights the visible structure that was built there.
     FocusStructure(PlanetId, PublicStructure),
     /// Centers a revoked protection world and opens a mission from its stationed fleet.
@@ -128,6 +130,7 @@ impl MessageAction {
             self,
             Self::FocusColony(_)
                 | Self::FocusPlanet(_)
+                | Self::FocusTerraformedPlanet(_)
                 | Self::FocusStructure(..)
                 | Self::OpenRevokedProtectionMission(_)
                 | Self::FocusRailgunTarget(_)
@@ -332,7 +335,7 @@ fn check_messages(
                         .is_some_and(|planet| player.owns(planet) && !planet.is_destroyed)
                 })
             },
-            Some(MessageAction::FocusPlanet(id)) => map
+            Some(MessageAction::FocusPlanet(id) | MessageAction::FocusTerraformedPlanet(id)) => map
                 .as_ref()
                 .is_some_and(|map| map.try_get(id).is_some_and(|planet| !planet.is_destroyed)),
             Some(MessageAction::FocusStructure(id, structure)) => map
@@ -420,6 +423,13 @@ fn check_messages(
                     if playing {
                         if let Some(map) = &map {
                             focus_planet(planet_id, map, state);
+                        }
+                    }
+                },
+                MessageAction::FocusTerraformedPlanet(planet_id) => {
+                    if playing {
+                        if let Some(map) = &map {
+                            focus_terraformed_planet(planet_id, map, state);
                         }
                     }
                 },
@@ -628,6 +638,14 @@ fn focus_planet(planet_id: PlanetId, map: &Map, state: &mut UiState) -> bool {
     state.to_selected = true;
     state.mission = false;
     state.combat_report = None;
+    true
+}
+
+fn focus_terraformed_planet(planet_id: PlanetId, map: &Map, state: &mut UiState) -> bool {
+    if !focus_planet(planet_id, map, state) {
+        return false;
+    }
+    state.focus_zoom = Some(MIN_ZOOM);
     true
 }
 

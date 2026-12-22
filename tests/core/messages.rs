@@ -707,6 +707,26 @@ fn planet_destruction_toast_focuses_only_a_destroyed_world() {
 }
 
 #[test]
+fn terraforming_completion_toast_focuses_a_closeup() {
+    let mut model = GameModel::new([12; 32], GameRules::default()).unwrap();
+    model.start().unwrap();
+    let target = model.players[0].home_planet;
+    let mut state = UiState {
+        mission: true,
+        combat_report: Some(3),
+        ..default()
+    };
+    assert!(focus_terraformed_planet(target, &model.map, &mut state));
+    assert_eq!(state.focus_planet, Some(target));
+    assert_eq!(state.focus_zoom, Some(MIN_ZOOM));
+    assert!(state.to_selected);
+    assert!(!state.mission);
+    assert!(state.combat_report.is_none());
+    model.map.get_mut(target).destroy();
+    assert!(!focus_terraformed_planet(target, &model.map, &mut state));
+}
+
+#[test]
 fn space_encounter_toast_uses_a_close_but_not_maximum_zoom() {
     let mission_id = 17;
     let position = Vec2::new(125.0, -80.0);

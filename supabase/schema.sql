@@ -614,6 +614,8 @@ declare
     v_min_planet_id bigint;
     v_max_planet_id bigint;
     v_item jsonb;
+    v_terraforming jsonb;
+    v_terraforming_completion jsonb;
     v_plan_entry record;
 begin
     if p_persisted is null
@@ -780,6 +782,43 @@ begin
         end if;
         if not public.stellarion_sabotage_state_valid(v_item -> 'sabotage') then
             raise exception using errcode = 'P0001', message = 'STLR_INVALID_DATA:planet_sabotage';
+        end if;
+        -- Terraforming is a persistent project; the one-turn completion record supplies
+        -- the previous artwork to all clients for deterministic public playback.
+        v_terraforming := v_item -> 'terraforming';
+        v_terraforming_completion := v_item -> 'terraforming_completion';
+        if not (v_item ?& array['terraforming', 'terraforming_completion']) then
+            raise exception using errcode = 'P0001', message = 'STLR_INVALID_DATA:planet_terraforming';
+        end if;
+        if v_terraforming <> 'null'::jsonb then
+            if jsonb_typeof(v_terraforming) is distinct from 'object'
+               or not (v_terraforming ?& array['owner', 'target', 'ordered_turn', 'level'])
+               or v_terraforming - array['owner', 'target', 'ordered_turn', 'level'] <> '{}'::jsonb
+               or jsonb_typeof(v_terraforming -> 'owner') is distinct from 'number'
+               or coalesce(v_terraforming ->> 'owner', '') !~ '^[1-4]$'
+               or coalesce(v_terraforming ->> 'target', '') not in ('Dry', 'Gas', 'Ice', 'Metallic', 'Water')
+               or jsonb_typeof(v_terraforming -> 'ordered_turn') is distinct from 'number'
+               or coalesce(v_terraforming ->> 'ordered_turn', '') !~ '^[1-9][0-9]*$'
+               or jsonb_typeof(v_terraforming -> 'level') is distinct from 'number'
+               or coalesce(v_terraforming ->> 'level', '') !~ '^[1-5]$' then
+                raise exception using errcode = 'P0001', message = 'STLR_INVALID_DATA:planet_terraforming';
+            end if;
+        end if;
+        if v_terraforming_completion <> 'null'::jsonb then
+            if jsonb_typeof(v_terraforming_completion) is distinct from 'object'
+               or not (v_terraforming_completion ?& array['owner', 'turn', 'ordered_turn', 'previous_kind', 'previous_image'])
+               or v_terraforming_completion - array['owner', 'turn', 'ordered_turn', 'previous_kind', 'previous_image'] <> '{}'::jsonb
+               or jsonb_typeof(v_terraforming_completion -> 'owner') is distinct from 'number'
+               or coalesce(v_terraforming_completion ->> 'owner', '') !~ '^[1-4]$'
+               or jsonb_typeof(v_terraforming_completion -> 'turn') is distinct from 'number'
+               or coalesce(v_terraforming_completion ->> 'turn', '') !~ '^[1-9][0-9]*$'
+               or jsonb_typeof(v_terraforming_completion -> 'ordered_turn') is distinct from 'number'
+               or coalesce(v_terraforming_completion ->> 'ordered_turn', '') !~ '^[1-9][0-9]*$'
+               or coalesce(v_terraforming_completion ->> 'previous_kind', '') not in ('Dry', 'Gas', 'Ice', 'Metallic', 'Water')
+               or jsonb_typeof(v_terraforming_completion -> 'previous_image') is distinct from 'number'
+               or coalesce(v_terraforming_completion ->> 'previous_image', '') !~ '^[1-9][0-9]*$' then
+                raise exception using errcode = 'P0001', message = 'STLR_INVALID_DATA:planet_terraforming';
+            end if;
         end if;
         for v_plan_entry in select key, value from jsonb_each(v_item -> 'protector_battle_plans')
         loop
@@ -1915,6 +1954,7 @@ declare
 begin
     if jsonb_typeof(p_planet) is distinct from 'object'
        or (p_planet ->> 'owned')::bigint is distinct from p_player
+       or jsonb_typeof(p_planet -> 'terraforming') = 'object'
        or coalesce((p_planet ->> 'is_destroyed')::boolean, true)
        or p_planet ->> 'kind' in ('Blue', 'Brown', 'Gray', 'Red', 'Yellow') then
         return 0;
@@ -2468,6 +2508,7 @@ begin
         raise exception using errcode = 'P0001', message = 'STLR_INVALID_DATA:protection_planet';
     end if;
     if (v_planet ->> 'is_destroyed')::boolean
+       or jsonb_typeof(v_planet -> 'terraforming') = 'object'
        or (v_planet ->> 'controlled')::bigint is distinct from v_controller then
         raise exception using errcode = 'P0001', message = 'STLR_FORBIDDEN';
     end if;
@@ -2916,6 +2957,15 @@ begin
         if v_command ->> 'kind' in ('send_mission', 'set_battle_plan', 'set_mission_battle_plan')
            and not public.stellarion_battle_plan_valid(v_command -> 'battle_plan') then
             raise exception using errcode = 'P0001', message = 'STLR_INVALID_DATA:battle_plan';
+        end if;
+        if v_command ->> 'kind' = 'start_terraforming' then
+            if not (v_command ?& array['kind', 'planet_id'])
+               or jsonb_typeof(v_command -> 'planet_id') is distinct from 'number'
+               or coalesce(v_command ->> 'planet_id', '') !~ '^(0|[1-9][0-9]*)$'
+               or coalesce(v_command ->> 'target', '') not in ('Dry', 'Gas', 'Ice', 'Metallic', 'Water')
+               or v_command - array['kind', 'planet_id', 'target'] <> '{}'::jsonb then
+                raise exception using errcode = 'P0001', message = 'STLR_INVALID_DATA:terraforming_command';
+            end if;
         end if;
         if v_command ->> 'kind' = 'send_joint_mission' then
             if jsonb_typeof(v_command -> 'contributions') is distinct from 'array' then

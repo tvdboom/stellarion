@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::units::operations::{MineMode, SenatePolicy, SenateSupport, SpaceDockMode};
+use bevy::ecs::system::SystemState;
 
 fn has_text_fragment(shapes: &[egui::epaint::ClippedShape], text: &str) -> bool {
     shapes.iter().any(|shape| {
@@ -87,6 +88,183 @@ fn extraction_tiles_emit_orders_and_cannot_override_recovery() {
     });
     assert!(pending.commands.is_empty());
     assert_eq!(planet.operations.mine(ResourceName::Metal).mode, MineMode::Suspended);
+}
+
+#[test]
+fn terraforming_tiles_commit_a_project_without_spending_deposits() {
+    let mut planet = Planet::new(0, "Terraforming".into(), Vec2::ZERO, false, 1.0);
+    planet.kind = PlanetKind::Metallic;
+    planet.make_home_planet(1);
+    planet.army.insert(Unit::Building(Building::Terraformer), 3);
+    let mut player = Player::new(1, 0);
+    let mut pending = PendingTurnCommands {
+        turn: 4,
+        ..default()
+    };
+    let images = ImageIds(
+        PlanetKind::PLANETS
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| (kind.to_lowername(), egui::TextureId::User(index as u64 + 1)))
+            .collect(),
+    );
+    player.resources = Resources::default();
+    click_tile(2, |ui| {
+        shop::draw_terraforming_project(ui, &mut planet, &mut player, &mut pending, &images)
+    });
+    assert_eq!(player.resources, Resources::default());
+    assert!(matches!(
+        pending.commands.as_slice(),
+        [TurnCommand::StartTerraforming {
+            planet_id: 0,
+            target: PlanetKind::Gas
+        }]
+    ));
+    let project = planet.terraforming.unwrap();
+    assert_eq!(project.target, PlanetKind::Gas);
+    assert_eq!(project.level, 3);
+    assert_eq!(project.completion_turn(), 7);
+    assert_eq!(planet.kind, PlanetKind::Metallic);
+    let context = egui::Context::default();
+    let mut output = context.run_ui(Default::default(), |ui| {
+        shop::draw_terraforming_project(ui, &mut planet, &mut player, &mut pending, &images)
+    });
+    output.textures_delta.clear();
+    assert!(!has_text_fragment(&output.shapes, "Cancel"));
+    assert!(image_rect(&output.shapes, egui::TextureId::User(2)).is_none());
+}
+
+#[test]
+fn terraforming_hover_controls_require_a_completed_building() {
+    let unit = Unit::Building(Building::Terraformer);
+    let mut app = App::new();
+    app.add_message::<MessageMsg>();
+    let mut writer_state = SystemState::<MessageWriter<MessageMsg>>::new(app.world_mut());
+    let images = ImageIds(
+        PlanetKind::PLANETS
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| (kind.to_lowername(), egui::TextureId::User(index as u64 + 1)))
+            .collect(),
+    );
+    for (count, queued) in [(0, false), (0, true), (1, false), (1, true)] {
+        let context = egui::Context::default();
+        let mut planet = Planet::new(0, "Terraforming".into(), Vec2::ZERO, false, 1.0);
+        planet.make_home_planet(1);
+        planet.kind = PlanetKind::Metallic;
+        if count > 0 {
+            planet.army.insert(unit, count);
+        }
+        if queued {
+            planet.buy.push(unit);
+        }
+        let mut writer = writer_state.get_mut(app.world_mut()).unwrap();
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1_000.0, 600.0),
+                )),
+                ..default()
+            },
+            |ui| {
+                shop::draw_unit_hover(
+                    ui,
+                    &unit,
+                    count,
+                    true,
+                    &mut UiState::default(),
+                    &mut Player::new(1, 0),
+                    &mut planet,
+                    None,
+                    &mut SenateSupport::default(),
+                    [true; 2],
+                    &mut PendingTurnCommands::default(),
+                    &mut writer,
+                    None,
+                    &images,
+                )
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(image_rect(&output.shapes, egui::TextureId::User(2)).is_some(), count > 0);
+        assert!(!has_text_fragment(&output.shapes, "Choose a destination"));
+        assert!(!has_text_fragment(&output.shapes, "Available after the Terraformer is completed"));
+    }
+}
+
+#[test]
+fn terraforming_destination_hover_shows_type_description_and_project_requirements() {
+    let mut planet = Planet::new(0, "Terraforming".into(), Vec2::ZERO, false, 1.0);
+    planet.kind = PlanetKind::Metallic;
+    planet.make_home_planet(1);
+    planet.army.insert(Unit::Building(Building::Terraformer), 1);
+    let mut player = Player::new(1, 0);
+    let mut pending = PendingTurnCommands::default();
+    let images = ImageIds(
+        PlanetKind::PLANETS
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| (kind.to_lowername(), egui::TextureId::User(index as u64 + 1)))
+            .chain([
+                ("energy".into(), egui::TextureId::User(101)),
+                ("turn".into(), egui::TextureId::User(102)),
+            ])
+            .collect(),
+    );
+    let context = egui::Context::default();
+    let mut style = NordDark.custom_style();
+    style.interaction.tooltip_delay = 0.0;
+    context.set_global_style(style);
+    let mut time = 0.0;
+    let mut frame = |pointer: Option<egui::Pos2>| {
+        time += 0.2;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(850.0, 500.0),
+                )),
+                events: pointer.into_iter().map(egui::Event::PointerMoved).collect(),
+                ..default()
+            },
+            |ui| {
+                shop::draw_terraforming_project(ui, &mut planet, &mut player, &mut pending, &images)
+            },
+        );
+        output.textures_delta.clear();
+        output.shapes
+    };
+    frame(None);
+    let unhovered = frame(None);
+    assert!(!has_text_fragment(&unhovered, "Gas"));
+    assert!(!has_text_fragment(&unhovered, "Energy"));
+    let pointer = image_rect(&unhovered, egui::TextureId::User(2)).unwrap().center();
+    frame(Some(pointer));
+    frame(Some(pointer));
+    let hovered = frame(Some(pointer));
+    assert!(has_text_fragment(&hovered, "Gas"));
+    assert!(has_text_fragment(&hovered, "Massive gas giant"));
+    assert!(has_text(&hovered, "6"));
+    assert!(has_text(&hovered, "4"));
+    assert!(!has_text_fragment(&hovered, "Energy per turn"));
+    assert!(!has_text_fragment(&hovered, "4 turns"));
+    let energy_icon = image_rect(&hovered, egui::TextureId::User(101)).unwrap();
+    let turn_icon = image_rect(&hovered, egui::TextureId::User(102)).unwrap();
+    assert!(energy_icon.right() < turn_icon.left());
+    assert!((energy_icon.center().y - turn_icon.center().y).abs() <= 1.0);
+    assert_eq!(
+        hovered
+            .iter()
+            .filter(|shape| matches!(
+                &shape.shape,
+                egui::Shape::Rect(rect) if rect.stroke.color == RESOURCE_IMAGE_BORDER_COLOR
+                    && rect.rect.size() == egui::vec2(50.0, 35.0)
+            ))
+            .count(),
+        2
+    );
 }
 
 #[test]

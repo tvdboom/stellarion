@@ -29,7 +29,7 @@ use crate::core::interception::{resolve_interceptions, target_available, Interce
 use crate::core::map::icon::Icon;
 use crate::core::map::model::Map;
 use crate::core::map::planet::{
-    Garrison, IndependentPopulation, Planet, PlanetId, ShieldOverloadState, SolarBand,
+    Garrison, IndependentPopulation, Planet, PlanetId, PlanetKind, ShieldOverloadState, SolarBand,
 };
 use crate::core::missions::{
     BombingRaid, FleetCombatOrders, JointAttackMission, Mission, MissionId,
@@ -46,6 +46,7 @@ use crate::core::random::DeterministicRngState;
 use crate::core::recycling::recycler_production;
 use crate::core::resources::{ResourceName, Resources};
 use crate::core::sabotage::SabotageTarget;
+use crate::core::terraforming::{advance_terraforming, TerraformingProject};
 use crate::core::trading::{
     trading_post_capacity, trading_posts_are_adjacent, ResourceLoan, ResourceLoanTerm,
     TradeAgreement,
@@ -630,6 +631,32 @@ impl GameModel {
         let protection_enabled =
             self.players.iter().filter(|player| !player.spectator).count() >= 3;
         for planet in &self.map.planets {
+            if planet.terraforming.is_some_and(|project| {
+                !project.can_continue(planet)
+                    || !(1..=Building::MAX_LEVEL).contains(&project.level)
+                    || project.ordered_turn == 0
+                    || project.ordered_turn >= self.turn
+                    || project.completion_turn() <= self.turn
+            }) || planet.terraforming_completion.is_some_and(|completion| {
+                completion.turn != self.turn
+                    || completion.ordered_turn == 0
+                    || !(TerraformingProject::duration(Building::MAX_LEVEL)
+                        ..=TerraformingProject::duration(1))
+                        .contains(&completion.turn.saturating_sub(completion.ordered_turn))
+                    || planet.is_destroyed
+                    || planet.is_moon()
+                    || !player_ids.contains(&completion.owner)
+                    || planet.owned != Some(completion.owner)
+                    || planet.controlled != Some(completion.owner)
+                    || completion.previous_kind == planet.kind
+                    || !PlanetKind::PLANETS.contains(&completion.previous_kind)
+                    || !completion.previous_kind.indices().contains(&completion.previous_image)
+            }) {
+                return Err(GameError::MalformedState(format!(
+                    "planet {} contains an invalid terraforming state",
+                    planet.id
+                )));
+            }
             if !planet.raid_cache.is_empty()
                 && (planet.is_destroyed
                     || planet.owned.is_some()
@@ -1057,12 +1084,12 @@ pub enum TurnCommand {
         /// Amount consumed.
         amount: usize,
     },
-    /// Selects the resource specialized by a completed planetary Terraformer.
-    SetTerraformerFocus {
+    /// Commits the energy grid to a permanent planet-wide transformation.
+    StartTerraforming {
         /// Planet containing the Terraformer.
         planet_id: PlanetId,
-        /// Resource receiving the specialization bonus, or `None` to switch the building off.
-        resource: Option<ResourceName>,
+        /// New planetary profile.
+        target: PlanetKind,
     },
     /// Enables or disables a completed planetary Command Relay.
     SetCommandRelay {
@@ -1695,6 +1722,68 @@ fn apply_command(
     command: &TurnCommand,
     planning: &GameModel,
 ) -> Result<(), GameError> {
+    let local_action_world = match command {
+        TurnCommand::BorrowResources {
+            planet_id,
+            ..
+        }
+        | TurnCommand::RepayResourceLoanEarly {
+            planet_id,
+        }
+        | TurnCommand::BuyUnits {
+            planet_id,
+            ..
+        }
+        | TurnCommand::ConvertResources {
+            planet_id,
+            ..
+        }
+        | TurnCommand::SetMineMode {
+            planet_id,
+            ..
+        }
+        | TurnCommand::SetRecyclerFocus {
+            planet_id,
+            ..
+        }
+        | TurnCommand::SetSpaceDockMode {
+            planet_id,
+            ..
+        }
+        | TurnCommand::SetSenatePolicy {
+            planet_id,
+            ..
+        }
+        | TurnCommand::SetCommandRelay {
+            planet_id,
+            ..
+        }
+        | TurnCommand::SetPlanetaryShieldOverload {
+            planet_id,
+            ..
+        }
+        | TurnCommand::SetFleetWithdrawal {
+            planet_id,
+            ..
+        }
+        | TurnCommand::SetBattlePlan {
+            planet_id,
+            ..
+        }
+        | TurnCommand::AbandonPlanet {
+            planet_id,
+        }
+        | TurnCommand::ColonizePlanet {
+            planet_id,
+        } => Some(*planet_id),
+        _ => None,
+    };
+    if local_action_world
+        .and_then(|id| model.map.try_get(id))
+        .is_some_and(|planet| planet.terraforming.is_some())
+    {
+        return invalid(player_id, "this planet is undergoing terraforming");
+    }
     match command {
         TurnCommand::SendIntercept {
             mission_id,
@@ -1770,10 +1859,10 @@ fn apply_command(
             to,
             amount,
         } => apply_conversion(model, player_id, *planet_id, *from, *to, *amount),
-        TurnCommand::SetTerraformerFocus {
+        TurnCommand::StartTerraforming {
             planet_id,
-            resource,
-        } => apply_terraformer_focus(model, player_id, *planet_id, *resource),
+            target,
+        } => apply_start_terraforming(model, player_id, *planet_id, *target),
         TurnCommand::SetMineMode {
             planet_id,
             resource,
@@ -2152,7 +2241,8 @@ pub fn set_protection_permission_immediately(
         .map
         .try_get(planet_id)
         .ok_or_else(|| invalid_error(player_id, "protection planet does not exist"))?;
-    if planet.is_destroyed || planet.controlled != Some(player_id) {
+    if planet.is_destroyed || planet.terraforming.is_some() || planet.controlled != Some(player_id)
+    {
         return invalid(player_id, "only the current controller can change protection access");
     }
     let changed = planet.protection_permissions.contains(&protector) != allowed;
@@ -2245,6 +2335,7 @@ fn apply_testing_boost(model: &mut GameModel, player_id: PlayerId) -> Result<(),
     model.player_mut(player_id)?.resources += 1_000usize;
     for planet in model.map.planets.iter_mut().filter(|planet| {
         !planet.is_destroyed
+            && planet.terraforming.is_none()
             && (planet.owned == Some(player_id)
                 || (planet.is_moon() && planet.controlled == Some(player_id)))
     }) {
@@ -2476,28 +2567,28 @@ fn apply_senate_policy(
     Ok(())
 }
 
-/// Applies a Terraformer specialization after validating its owner and infrastructure.
-fn apply_terraformer_focus(
+/// Starts a project and locks its energy demand and duration at the completed level.
+fn apply_start_terraforming(
     model: &mut GameModel,
     player_id: PlayerId,
     planet_id: PlanetId,
-    resource: Option<ResourceName>,
+    target: PlanetKind,
 ) -> Result<(), GameError> {
-    model.player(player_id)?;
     let planet = model
         .map
-        .planets
-        .iter_mut()
-        .find(|planet| planet.id == planet_id)
+        .try_get(planet_id)
         .ok_or_else(|| invalid_error(player_id, "terraformer planet does not exist"))?;
-    if planet.is_destroyed
-        || planet.owned != Some(player_id)
-        || !(planet.has(&Unit::Building(Building::Terraformer))
-            || planet.buy.contains(&Unit::Building(Building::Terraformer)))
-    {
-        return invalid(player_id, "an owned planet with a Terraformer is required");
+    let level = planet.army.amount(&Unit::Building(Building::Terraformer)).min(Building::MAX_LEVEL);
+    let project = TerraformingProject {
+        owner: player_id,
+        target,
+        ordered_turn: model.turn,
+        level,
+    };
+    if planet.terraforming.is_some() || !project.can_continue(planet) {
+        return invalid(player_id, "an owned and controlled planet with a completed Terraformer and a different planet target is required");
     }
-    planet.terraformer_focus = resource;
+    model.map.get_mut(planet_id).terraforming = Some(project);
     Ok(())
 }
 
@@ -2565,6 +2656,7 @@ pub fn orbital_railgun_can_target(
     level: usize,
 ) -> bool {
     level > 0
+        && origin.terraforming.is_none()
         && !origin.sabotage.orbital_railgun
         && origin.id != target.id
         && !origin.is_destroyed
@@ -3214,7 +3306,10 @@ fn apply_joint_mission(
             .map
             .try_get(contribution.origin)
             .ok_or_else(|| invalid_error(leader, "joint attack origin does not exist"))?;
-        if origin.id == destination_id || !origin.can_launch_mission(contribution.player_id) {
+        if origin.id == destination_id
+            || origin.terraforming.is_some()
+            || !origin.can_launch_mission(contribution.player_id)
+        {
             return invalid(leader, "joint attack origin is not available to its participant");
         }
         let available = origin.mission_origin_army(contribution.player_id).ok_or_else(|| {
@@ -4302,6 +4397,16 @@ fn advance_simulation(model: &mut GameModel) -> Result<(), GameError> {
             player.spectator = true;
         }
     }
+    // Resolve climate changes after combat and elimination. The old deposits produced and
+    // powered this turn; the new profile applies to the next planning turn's economy.
+    let factors = if model.map.planets.iter().any(|planet| planet.terraforming.is_some()) {
+        model.map.resource_factors()
+    } else {
+        vec![1.0; model.map.planets.len()]
+    };
+    for (planet, factor) in model.map.planets.iter_mut().zip(factors) {
+        advance_terraforming(planet, model.turn, factor, &mut rng);
+    }
     Ok(())
 }
 
@@ -4352,7 +4457,8 @@ fn resolve_space_fauna_encounters<R: Rng + ?Sized>(
         fauna_site.position = original.position;
         fauna_site.resources = Resources::default();
         fauna_site.operations = Default::default();
-        fauna_site.terraformer_focus = None;
+        fauna_site.terraforming = None;
+        fauna_site.terraforming_completion = None;
         fauna_site.command_relay_active = true;
         fauna_site.sabotage = Default::default();
         fauna_site.shield_overload = ShieldOverloadState::Ready;
@@ -4743,7 +4849,8 @@ fn spoof_spy_report_as_empty(report: &mut MissionReport) {
     report.planet.protection_permissions.clear();
     report.planet.buy.clear();
     report.planet.surface_build_order = [None; 4];
-    report.planet.terraformer_focus = None;
+    report.planet.terraforming = None;
+    report.planet.terraforming_completion = None;
     report.planet.operations = Default::default();
 
     report.planet.command_relay_active = true;

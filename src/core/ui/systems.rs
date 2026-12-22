@@ -29,8 +29,7 @@ use crate::core::combat::resolution::CombatUnit;
 use crate::core::combat::stats::CombatStats;
 use crate::core::constants::{
     BG2_COLOR, HEALTH_COLOR, HEIGHT, HOME_CROWN_INDICES, HOME_CROWN_VERTICES, HOME_PLANET_COLOR,
-    SHIELD_COLOR, TERRAFORMER_FOCUS_BONUS_PERCENT_PER_LEVEL,
-    TERRAFORMER_OTHER_PENALTY_PERCENT_PER_LEVEL, WIDTH,
+    SHIELD_COLOR, WIDTH,
 };
 use crate::core::energy::{jump_gate_energy_demand, EnergyGrid};
 use crate::core::identity::{GameId, PlayerId};
@@ -2962,7 +2961,6 @@ fn energy_world_breakdown(map: &Map, player: &Player) -> Vec<(String, EnergyGrid
 struct ResourceWorldProduction {
     name: String,
     amount: usize,
-    terraformer_modifier_percent: i32,
     recycler: ResourceProductionRange,
 }
 
@@ -3039,25 +3037,6 @@ fn resource_production_text(production: usize, recycler: ResourceProductionRange
     }
 }
 
-fn terraformer_modifier_percent(planet: &Planet, resource: ResourceName) -> i32 {
-    let level = planet.army.amount(&Unit::Building(Building::Terraformer)).min(Building::MAX_LEVEL);
-    if level == 0 || planet.terraformer_focus.is_none() {
-        return 0;
-    }
-
-    let (positive, percent_per_level) = if planet.terraformer_focus == Some(resource) {
-        (true, TERRAFORMER_FOCUS_BONUS_PERCENT_PER_LEVEL)
-    } else {
-        (false, TERRAFORMER_OTHER_PENALTY_PERCENT_PER_LEVEL)
-    };
-    let percent = percent_per_level.saturating_mul(level).min(i32::MAX as usize) as i32;
-    if positive {
-        percent
-    } else {
-        -percent
-    }
-}
-
 fn resource_world_breakdown(
     map: &Map,
     player: &Player,
@@ -3084,7 +3063,6 @@ fn resource_world_breakdown(
             ResourceWorldProduction {
                 name: planet.name.clone(),
                 amount,
-                terraformer_modifier_percent: terraformer_modifier_percent(&projected, resource),
                 recycler: recycler_ranges.get(&planet.id).map_or_else(
                     ResourceProductionRange::default,
                     |(minimum, maximum)| ResourceProductionRange {
@@ -3114,17 +3092,6 @@ fn draw_resource_world_breakdown(
                 world.name,
                 resource_production_text(world.amount, world.recycler)
             ));
-            if world.terraformer_modifier_percent != 0 {
-                let color = if world.terraformer_modifier_percent > 0 {
-                    HEALTH_COLOR.to_color32()
-                } else {
-                    Color32::RED
-                };
-                ui.colored_label(
-                    color,
-                    RichText::new(format!("({:+}%)", world.terraformer_modifier_percent)).small(),
-                );
-            }
         });
     }
 }
@@ -5935,6 +5902,13 @@ pub fn draw_ui(
     ),
 ) {
     state.world_shortcut_hover = None;
+    if state
+        .planet_selected
+        .and_then(|id| map.try_get(id))
+        .is_some_and(|planet| planet.terraforming.is_some())
+    {
+        state.planet_selected = None;
+    }
     if player.spectator {
         state.mission = false;
         state.mission_planet_hover = None;
@@ -6040,7 +6014,16 @@ pub fn draw_ui(
         .protection_access_hover
         .or(state.garrison_battle_plan_hover)
         .and_then(|id| planet_panel_hover_hold.target.filter(|target| target.id == id))
-        .or_else(|| planet_hover_panel_target(&state, cursor_position.map(|pos| pos.x), width));
+        .or_else(|| planet_hover_panel_target(&state, cursor_position.map(|pos| pos.x), width))
+        .filter(|target| {
+            map.get(target.id).terraforming.is_none() || target.mode == PlanetPanelMode::UnitsOnly
+        });
+    if planet_panel_slide.target.is_some_and(|target| {
+        map.get(target.id).terraforming.is_some() && target.mode == PlanetPanelMode::Full
+    }) {
+        planet_panel_hover_hold.clear();
+        planet_panel_slide.hide();
+    }
     let planet_panel = if state.mission_hover.is_some() {
         // Mission hover owns the edge-card layer. Do not let the planet transfer grace period keep
         // the old card open behind it; the planet slide reverses on this same frame instead.
@@ -6060,7 +6043,12 @@ pub fn draw_ui(
         }
     }
 
-    let planet_panel = planet_panel_slide.update(planet_panel, delta_seconds);
+    let planet_panel = planet_panel_slide.update(
+        planet_panel.filter(|target| {
+            map.get(target.id).terraforming.is_none() || target.mode == PlanetPanelMode::UnitsOnly
+        }),
+        delta_seconds,
+    );
     state.protection_access_hover = None;
 
     if let Some((target, slide_progress)) = planet_panel {
@@ -6095,7 +6083,7 @@ pub fn draw_ui(
             }
         }
 
-        let garrison_editable = pending.can_accept_commands();
+        let garrison_editable = pending.can_accept_commands() && planet.terraforming.is_none();
         let mut draw_planet_info = |contexts, id, map, player, state, extension| {
             let (window_w2, window_h2) = (518., 216.);
 
@@ -6367,7 +6355,9 @@ pub fn draw_ui(
                 });
                 let planet = map.get_mut(id);
 
-                if player.owns(planet) || (planet.is_moon() && player.controls(planet)) {
+                if planet.terraforming.is_none()
+                    && (player.owns(planet) || (planet.is_moon() && player.controls(planet)))
+                {
                     let (window_w, window_h) = (735., 340.);
 
                     draw_scaled_panel(

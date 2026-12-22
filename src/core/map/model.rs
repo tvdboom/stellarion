@@ -18,6 +18,26 @@ const SOLAR_SECTOR_END_ANGLE: f32 = SOLAR_SECTOR_CENTER_ANGLE + SOLAR_SECTOR_ANG
 const SOLAR_SECTOR_WING: f32 = 0.258_819_04;
 const SOLAR_STAR_OUTSIDE_FACTOR: f32 = 0.06;
 const SOLAR_SECTOR_MAP_SCALE: f32 = 1.08;
+
+fn resource_factors(positions: &[Vec2], moons: &[bool]) -> Vec<f32> {
+    // Isolated worlds have richer deposits to compensate for their distance from neighbors.
+    let distances = positions
+        .iter()
+        .enumerate()
+        .map(|(i, point)| {
+            positions
+                .iter()
+                .enumerate()
+                .filter_map(|(j, pos)| (j != i && !moons[j]).then_some(point.distance(*pos)))
+                .sorted_by(f32::total_cmp)
+                .take(3)
+                .sum::<f32>()
+        })
+        .collect::<Vec<_>>();
+    let mean = distances.iter().sum::<f32>() / distances.len() as f32;
+    let max_dev = distances.iter().map(|&x| (x - mean).abs()).fold(0.0, f32::max).max(1e-6);
+    distances.iter().map(|td| (1. + (td - mean) / max_dev).clamp(1., 2.)).collect()
+}
 // Reserve enough radial space for the largest rendered, wobbling asteroid plus the visible
 // planet clearance on both sides of the belt. Keeping this corridor in generated geometry means
 // an asteroid can orbit continuously instead of being hidden whenever it reaches a world.
@@ -106,27 +126,7 @@ impl Map {
         // Scatter worlds in continuous polar space; only enforce clearance, not fixed intervals.
         let positions = generate_positions(&mut rect, &moons, solar_corner, rng);
 
-        // Compute total distance per world to the three closest planets (ignore moons).
-        let mut sum_closest = Vec::with_capacity(positions.len());
-        for (i, p) in positions.iter().enumerate() {
-            sum_closest.push(
-                positions
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(j, pos)| (j != i && !moons[j]).then_some(p.distance(*pos)))
-                    .sorted_by(f32::total_cmp)
-                    .take(3)
-                    .sum::<f32>(),
-            );
-        }
-
-        // Normalize totals and compute the resource factor for every planet
-        let mean = sum_closest.iter().sum::<f32>() / sum_closest.len() as f32;
-        let max_dev = sum_closest.iter().map(|&x| (x - mean).abs()).fold(0.0, f32::max).max(1e-6);
-        let factors = sum_closest
-            .iter()
-            .map(|td| (1. + (td - mean) / max_dev).clamp(1., 2.))
-            .collect::<Vec<_>>();
+        let factors = resource_factors(&positions, &moons);
 
         let bands = solar_bands(&positions, &moons, solar_star_position(rect, solar_corner));
         let names = PLANET_NAMES.iter().sample(rng, n_total);
@@ -152,6 +152,14 @@ impl Map {
                 })
                 .collect(),
         }
+    }
+
+    /// Returns the original location-based production multiplier for every world.
+    /// Terraforming preserves both positions and moon status, even on destroyed worlds.
+    pub(crate) fn resource_factors(&self) -> Vec<f32> {
+        let positions = self.planets.iter().map(|planet| planet.position).collect::<Vec<_>>();
+        let moons = self.planets.iter().map(Planet::is_moon).collect::<Vec<_>>();
+        resource_factors(&positions, &moons)
     }
 
     /// Returns a planet from a map whose identifiers have already been validated.

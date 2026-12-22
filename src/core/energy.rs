@@ -9,6 +9,7 @@ use crate::core::map::model::Map;
 use crate::core::map::planet::{Planet, SolarBand};
 use crate::core::missions::Mission;
 use crate::core::resources::Resources;
+use crate::core::terraforming::TerraformingProject;
 use crate::core::units::buildings::Building;
 use crate::core::units::{Amount, Unit};
 
@@ -50,6 +51,7 @@ impl EnergyGrid {
             | Building::CommandRelay
             | Building::TradingPost
             | Building::JumpGate
+            | Building::Terraformer
             | Building::ColonialAdministration => Self::default(),
             Building::TidalGenerator => Self {
                 supply: TIDAL_GENERATOR_ENERGY_PER_LEVEL,
@@ -70,7 +72,6 @@ impl EnergyGrid {
             Building::MetalMine
             | Building::CrystalMine
             | Building::DeuteriumSynthesizer
-            | Building::Terraformer
             | Building::SensorPhalanx
             | Building::PlanetaryShield
             | Building::Laboratory
@@ -114,7 +115,9 @@ impl EnergyGrid {
     pub fn for_player_next_turn(player_id: PlayerId, map: &Map) -> Self {
         let mut grid = Self::for_player(player_id, map);
         for planet in map.planets.iter().filter(|planet| {
-            planet.controlled.or(planet.owned) == Some(player_id) && !planet.is_destroyed
+            planet.controlled.or(planet.owned) == Some(player_id)
+                && !planet.is_destroyed
+                && planet.terraforming.is_none()
         }) {
             let solar_band = map.solar_band(planet.id);
             for unit in &planet.buy {
@@ -139,6 +142,12 @@ impl EnergyGrid {
             grid.demand = grid.demand.saturating_add(added.demand.saturating_mul(*levels));
             grid
         });
+        let grid = grid.with_action_demand(
+            planet
+                .terraforming
+                .filter(|project| project.can_continue(planet))
+                .map_or(0, |project| TerraformingProject::energy_cost(project.level)),
+        );
         if planet.shield_overload.is_overloaded()
             && planet.army.amount(&Unit::planetary_shield()) > 0
         {
@@ -162,7 +171,11 @@ impl EnergyGrid {
             if let Some(resource) = building.mined_resource() {
                 return Self {
                     supply: 0,
-                    demand: planet.operations.mine(resource).mode.energy(),
+                    demand: if planet.terraforming.is_some() {
+                        0
+                    } else {
+                        planet.operations.mine(resource).mode.energy()
+                    },
                 };
             }
         }

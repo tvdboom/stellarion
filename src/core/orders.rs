@@ -24,6 +24,9 @@ pub enum OrderError {
     /// The player cannot use the specified world.
     #[error("This world is not available to this player.")]
     Ownership,
+    /// Terraforming worlds can only dispatch deployments until completion.
+    #[error("This planet is undergoing terraforming.")]
+    Terraforming,
     /// The unit is not constructible on this kind of world.
     #[error("This unit cannot be built on this world.")]
     Unit,
@@ -113,6 +116,9 @@ pub fn purchase_limit(
     senate_level_limit: usize,
     senate: SenateSupport,
 ) -> Result<usize, OrderError> {
+    if planet.terraforming.is_some() {
+        return Err(OrderError::Terraforming);
+    }
     if player.spectator
         || planet.is_destroyed
         || !(player.owns(planet) || (planet.is_moon() && player.controls(planet)))
@@ -242,6 +248,9 @@ pub fn validate_mission_with_patrols(
     missions: &[Mission],
 ) -> Result<(), OrderError> {
     let objective = mission.objective;
+    if origin.terraforming.is_some() && objective != Icon::Deploy {
+        return Err(OrderError::Terraforming);
+    }
     if matches!(objective, Icon::Patrol | Icon::Intercept | Icon::Expedition) {
         let available = origin.mission_origin_army(player.id).ok_or(OrderError::Ownership)?;
         if player.spectator

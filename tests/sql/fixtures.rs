@@ -5,7 +5,7 @@ use stellarion::core::combat::plan::{BattlePlan, CombatTactic, ProtectionPosture
 use stellarion::core::combat::resolution::resolve_combat_with_rng;
 use stellarion::core::expeditions::valid_expedition_target;
 use stellarion::core::map::icon::Icon;
-use stellarion::core::map::planet::Planet;
+use stellarion::core::map::planet::{Planet, PlanetKind};
 use stellarion::core::missions::{BombingRaid, Mission};
 use stellarion::core::patrols::{valid_patrol_target, PatrolPhase};
 use stellarion::core::resources::Resources;
@@ -250,6 +250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "patrol_game": patrol_fixture(active.clone())?,
             "expedition_game": expedition_fixture(active.clone())?,
             "sabotage_game": sabotage_fixture(active.clone())?,
+            "terraforming_game": terraforming_fixture(active.clone())?,
             "intercept_game": intercept_fixture(active.clone())?,
             "patrol_contacts": patrol_contact_fixture(active.clone())?,
             "trade_routes": trade_route_fixtures(&active),
@@ -260,6 +261,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     );
     Ok(())
+}
+
+fn terraforming_fixture(
+    mut model: GameModel,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let home = model.players[0].home_planet;
+    model.players[0].resources = Resources::new(10_000, 10_000, 10_000);
+    let planet = model.map.get_mut(home);
+    planet.army.insert(Unit::Building(Building::Terraformer), 4);
+    let target = PlanetKind::PLANETS.into_iter().find(|target| *target != planet.kind).unwrap();
+    let command = TurnCommand::StartTerraforming {
+        planet_id: home,
+        target,
+    };
+    let submission = TurnSubmission::new(1, model.turn, vec![command]);
+    let mut quick = model.clone();
+    quick.map.get_mut(home).army.insert(Unit::Building(Building::Terraformer), 5);
+    resolve_turn(&mut quick, &[submission.clone(), TurnSubmission::new(2, 1, vec![])])?;
+    resolve_turn(
+        &mut quick,
+        &[TurnSubmission::new(1, 2, vec![]), TurnSubmission::new(2, 2, vec![])],
+    )?;
+    resolve_turn(&mut model, &[submission.clone(), TurnSubmission::new(2, 1, vec![])])?;
+    let started = PersistedGame::new(model.clone());
+    for turn in 2..=3 {
+        resolve_turn(
+            &mut model,
+            &[TurnSubmission::new(1, turn, vec![]), TurnSubmission::new(2, turn, vec![])],
+        )?;
+    }
+    Ok(
+        serde_json::json!({"home": home, "submission": submission, "started": started, "completed": PersistedGame::new(model), "fast_completed": PersistedGame::new(quick)}),
+    )
 }
 
 /// Exercises final-approach interception, a surviving target's same-turn arrival and return.

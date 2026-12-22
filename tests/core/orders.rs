@@ -4,7 +4,7 @@ use crate::core::map::planet::Planet;
 use crate::core::missions::{BombingRaid, Mission};
 use crate::core::orders::{conversion_output, purchase_limit, validate_mission, OrderError};
 use crate::core::random::DeterministicRngState;
-use crate::core::resources::{ResourceName, Resources};
+use crate::core::resources::Resources;
 use crate::core::simulation::{resolve_turn, GameModel, GameRules, TurnCommand, TurnSubmission};
 use crate::core::units::buildings::Building;
 use crate::core::units::defense::Defense;
@@ -381,7 +381,7 @@ fn stationed_space_dock_adds_five_ship_production_slots() {
 }
 
 #[test]
-fn terraformer_specializes_resources_without_changing_unit_capacity() {
+fn terraformer_infrastructure_preserves_production_and_unit_capacity() {
     let mut game = game();
     let home = game.players[0].home_planet;
     game.players[0].resources = Resources::new(10_000, 10_000, 10_000);
@@ -394,9 +394,7 @@ fn terraformer_specializes_resources_without_changing_unit_capacity() {
     planet.army.insert(Unit::Building(Building::DeuteriumSynthesizer), 1);
     planet.army.insert(Unit::Building(Building::Terraformer), 3);
     planet.resources = Resources::new(1_000, 1_000, 1_000);
-    planet.terraformer_focus = Some(ResourceName::Crystal);
-
-    assert_eq!(planet.resource_production(), Resources::new(700, 1_300, 700));
+    assert_eq!(planet.resource_production(), Resources::new(1_000, 1_000, 1_000));
     assert_eq!(planet.max_fleet_production(), 5);
     assert_eq!(planet.max_battery_production(), 5);
     assert_eq!(
@@ -421,11 +419,10 @@ fn terraformer_specializes_resources_without_changing_unit_capacity() {
 
     planet.army.insert(Unit::Building(Building::Terraformer), 3);
     planet.buy.clear();
-    planet.terraformer_focus = None;
     assert_eq!(
         planet.resource_production(),
         Resources::new(1_000, 1_000, 1_000),
-        "a Terraformer with no focus is switched off"
+        "building upgrades leave deposits unchanged"
     );
 }
 

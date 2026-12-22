@@ -43,6 +43,7 @@ pub mod simulation;
 pub mod states;
 #[cfg(feature = "app")]
 mod systems;
+pub mod terraforming;
 pub mod trading;
 #[cfg(feature = "app")]
 mod turns;

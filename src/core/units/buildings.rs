@@ -198,10 +198,9 @@ impl Description for Building {
                 deuterium required for fleet travel by 10% and produces 3 energy."
             },
             Building::Terraformer => {
-                "The Terraformer specializes a planet's environment for one selected resource. \
-                Each completed level increases production of the focused resource by 10% and \
-                reduces production of each other resource by 10%. Selecting no focus switches \
-                the Terraformer off."
+                "The Terraformer permanently transforms a planet into another type, rerolling \
+                all three base resource yields and its appearance. Other empires can always see \
+                a terraforming planet."
             },
             Building::SolarSatellite => {
                 "Solar Satellites collect stellar radiation in orbit and transmit power to the \

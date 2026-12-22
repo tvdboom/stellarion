@@ -29,6 +29,8 @@ pub(crate) mod scenery;
 #[cfg(feature = "app")]
 pub mod systems;
 #[cfg(feature = "app")]
+pub(crate) mod terraforming;
+#[cfg(feature = "app")]
 pub mod utils;
 
 /// Places transient map-result labels above the planet name in a shared vertical stack.

@@ -8,6 +8,7 @@ use bevy::window::SystemCursorIcon;
 
 use super::model::{Map, MapCmp};
 use super::planet::{Planet, PlanetId, PlanetKind};
+use super::terraforming::{TerraformingAnimationSet, TerraformingAppearance};
 use super::utils::cursor;
 use crate::core::assets::{
     WorldAssets, GAS_PLANET_ADMINISTRATION_IMAGE, GAS_PLANET_TERRAFORMER_IMAGE,
@@ -199,7 +200,7 @@ struct DetailCache {
     turn: Option<usize>,
     assets_ready: bool,
     debris: BTreeMap<PlanetId, DebrisSite>,
-    development: BTreeMap<PlanetId, Development>,
+    development: BTreeMap<PlanetId, (PlanetKind, Development)>,
 }
 
 #[derive(Component)]
@@ -1155,11 +1156,13 @@ fn refresh_details(
     shadow: Res<StructureShadow>,
     surface_lights: Res<SurfaceLightAtlas>,
     shipyard_glow: Res<ShipyardGlow>,
+    appearance: Option<Res<TerraformingAppearance>>,
 ) {
     if !map.is_changed()
         && !player.is_changed()
         && !missions.is_changed()
         && !session.is_changed()
+        && !appearance.as_ref().is_some_and(|appearance| appearance.is_changed())
         && cache.turn == Some(settings.turn)
         && cache.assets_ready
     {
@@ -1227,7 +1230,9 @@ fn refresh_details(
             } else {
                 info.as_ref().map(|info| &info.army)
             };
-            (planet.id, development(planet, army))
+            let kind =
+                appearance.as_ref().map_or(planet.kind, |appearance| appearance.kind(planet));
+            (planet.id, (kind, development(planet, army)))
         })
         .collect::<BTreeMap<_, _>>();
     for (entity, detail) in &details {
@@ -1255,10 +1260,12 @@ fn refresh_details(
             cache.debris = sites;
         }
     }
-    for (&id, &development) in &development {
-        if cache.development.get(&id) != Some(&development) {
+    for (&id, &(kind, development)) in &development {
+        if cache.development.get(&id) != Some(&(kind, development)) {
             if let Some(planet) = map.try_get(id) {
-                spawn_development(&mut commands, planet, development, &art);
+                let mut pictured = planet.clone();
+                pictured.kind = kind;
+                spawn_development(&mut commands, &pictured, development, &art);
             }
         }
     }
@@ -1369,6 +1376,7 @@ impl Plugin for MapDetailsPlugin {
                     .chain()
                     .after(refresh_gameplay_projection)
                     .after(refresh_turn_draft)
+                    .after(TerraformingAnimationSet)
                     .run_if(in_state(AppState::Game)),
             );
     }

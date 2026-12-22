@@ -12,6 +12,7 @@ use crate::core::player::PlayerColor;
 use crate::core::recycling::{RECYCLER_ASTEROID_OUTPUT_MAX, RECYCLER_ASTEROID_OUTPUT_MIN};
 use crate::core::resources::Resources;
 use crate::core::simulation::{GameModel, GameRules, MatchStatus, PersistedGame};
+use crate::core::terraforming::TerraformingProject;
 use crate::core::units::operations::SenateSupport;
 use crate::core::units::ships::Ship;
 use crate::multiplayer::model::{GameMembership, GameRecord};
@@ -4361,7 +4362,6 @@ fn hovering_production_expands_the_next_turn_planet_breakdown() {
     planet.army.insert(Unit::Building(Building::Reactor), 2);
     planet.army.insert(Unit::Building(Building::Terraformer), 1);
     planet.buy.push(Unit::Building(Building::Terraformer));
-    planet.terraformer_focus = Some(ResourceName::Metal);
     let map = Map {
         rect: Rect::default(),
         solar_corner: SolarCorner::BottomLeft,
@@ -4403,13 +4403,13 @@ fn hovering_production_expands_the_next_turn_planet_breakdown() {
         });
     output.textures_delta.clear();
 
-    assert!(has_text(&output.shapes, "Focused: +12"));
+    assert!(has_text(&output.shapes, "Focused: +10"));
     assert!(!has_text(&output.shapes, "Production per planet"));
     assert!(!has_text(&output.shapes, "Production next turn per planet"));
     assert!(!has_text(&output.shapes, "Efficiency:"));
     assert!(!has_text(&output.shapes, "Terraformer"));
     assert!(!has_text(&output.shapes, "(100%)"));
-    assert_eq!(text_color(&output.shapes, "(+20%)"), HEALTH_COLOR.to_color32());
+    assert!(!has_text(&output.shapes, "(+20%)"));
 }
 
 #[test]
@@ -4500,16 +4500,23 @@ fn resource_production_hover_folds_recycler_mean_and_half_range_into_white_total
 }
 
 #[test]
-fn resource_breakdown_colors_each_planets_terraformer_modifier() {
+fn resource_breakdown_uses_current_deposits_during_terraforming() {
     let mut focused = Planet::new(0, "Focused".into(), Vec2::ZERO, false, 1.0);
     focused.owned = Some(0);
+    focused.controlled = Some(0);
+    focused.kind = PlanetKind::Metallic;
     focused.resources = Resources::new(10, 10, 0);
     focused.army.insert(Unit::Building(Building::MetalMine), 1);
     focused.army.insert(Unit::Building(Building::CrystalMine), 1);
     focused.army.insert(Unit::Building(Building::Reactor), 2);
     focused.army.insert(Unit::Building(Building::Terraformer), 1);
     focused.buy.push(Unit::Building(Building::Terraformer));
-    focused.terraformer_focus = Some(ResourceName::Metal);
+    focused.terraforming = Some(TerraformingProject {
+        owner: 0,
+        target: PlanetKind::Ice,
+        ordered_turn: 1,
+        level: 1,
+    });
     let map = Map {
         rect: Rect::default(),
         solar_corner: SolarCorner::BottomLeft,
@@ -4519,12 +4526,10 @@ fn resource_breakdown_colors_each_planets_terraformer_modifier() {
     let recycler_ranges = RecyclerProductionRanges::default();
 
     let metal = resource_world_breakdown(&map, &player, ResourceName::Metal, 0, &recycler_ranges);
-    assert_eq!(metal[0].amount, 12);
-    assert_eq!(metal[0].terraformer_modifier_percent, 20);
+    assert_eq!(metal[0].amount, 0);
     let crystal =
         resource_world_breakdown(&map, &player, ResourceName::Crystal, 0, &recycler_ranges);
-    assert_eq!(crystal[0].amount, 8);
-    assert_eq!(crystal[0].terraformer_modifier_percent, -20);
+    assert_eq!(crystal[0].amount, 0);
 
     let context = egui::Context::default();
     let mut output = context.run_ui(Default::default(), |ui| {
@@ -4540,12 +4545,13 @@ fn resource_breakdown_colors_each_planets_terraformer_modifier() {
     });
     output.textures_delta.clear();
     assert!(!has_text(&output.shapes, "Terraformer"));
-    assert_eq!(text_color(&output.shapes, "(+20%)"), HEALTH_COLOR.to_color32());
-    assert_eq!(text_color(&output.shapes, "(-20%)"), Color32::RED);
+    assert!(has_text(&output.shapes, "Focused: +0"));
+    assert!(!has_text(&output.shapes, "(+20%)"));
+    assert!(!has_text(&output.shapes, "(-20%)"));
 }
 
 #[test]
-fn resource_breakdown_hides_terraformers_without_an_active_modifier() {
+fn resource_breakdown_ignores_idle_terraformer_energy_demand() {
     let mut planet = Planet::new(0, "Quiet World".into(), Vec2::ZERO, false, 1.0);
     planet.owned = Some(0);
     planet.resources = Resources::new(10, 0, 0);
@@ -4561,15 +4567,14 @@ fn resource_breakdown_hides_terraformers_without_an_active_modifier() {
 
     let breakdown =
         resource_world_breakdown(&map, &player, ResourceName::Metal, 0, &recycler_ranges);
-    assert_eq!(breakdown[0].terraformer_modifier_percent, 0);
-    assert_eq!(breakdown[0].amount, 4);
+    assert_eq!(breakdown[0].amount, 9);
 
     let context = egui::Context::default();
     let mut output = context.run_ui(Default::default(), |ui| {
         draw_resource_world_breakdown(ui, &map, &player, ResourceName::Metal, 0, &recycler_ranges);
     });
     output.textures_delta.clear();
-    assert!(has_text(&output.shapes, "Quiet World: +4"));
+    assert!(has_text(&output.shapes, "Quiet World: +9"));
     assert!(!has_text(&output.shapes, "Terraformer"));
     assert!(!has_text(&output.shapes, "(0%)"));
 }

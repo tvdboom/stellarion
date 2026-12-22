@@ -29,7 +29,7 @@ pub(super) fn commandable_garrison<'a>(planet: &'a Planet, player: &Player) -> O
 }
 
 pub(super) fn can_edit_garrison_plan(planet: &Planet, player: &Player) -> bool {
-    commandable_garrison(planet, player).is_some()
+    planet.terraforming.is_none() && commandable_garrison(planet, player).is_some()
 }
 
 pub(super) fn draw_garrison_plan_modal(

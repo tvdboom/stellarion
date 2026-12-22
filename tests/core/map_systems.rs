@@ -13,12 +13,13 @@ use crate::core::map::asteroids::{
     RECYCLER_ASTEROID_MINIMUM_TRAVEL_AU,
 };
 use crate::core::map::model::SolarCorner;
-use crate::core::map::planet::ShieldOverloadState;
+use crate::core::map::planet::{PlanetKind, ShieldOverloadState};
 use crate::core::messages::MessageLevel;
 use crate::core::patrols::valid_patrol_target;
 use crate::core::player::{PlayerColor, PLAYER_COLOR_PALETTE};
 use crate::core::random::DeterministicRngState;
 use crate::core::simulation::{GameModel, GameRules, PersistedGame};
+use crate::core::terraforming::TerraformingProject;
 use crate::core::units::buildings::Building;
 use crate::multiplayer::client::{MultiplayerSession, PendingTurnCommands, SubmissionState};
 use crate::multiplayer::model::GameRecord;
@@ -463,15 +464,37 @@ fn planet_shortcuts_wrap_and_respect_planet_and_moon_restrictions() {
                 .collect::<Vec<_>>();
             assert_eq!(positions.len(), count);
             if let Some(first) = positions.first() {
-                assert_eq!(first.y, -positions[rows_per_column - 1].y);
+                assert_eq!(first.y, world.resource::<Map>().get(id).size() * 0.4);
                 for (index, column) in positions.chunks(rows_per_column).enumerate() {
                     let x = first.x + index as f32 * Icon::SIZE;
                     assert!(column.iter().all(|position| (position.x - x).abs() < 0.001));
-                    assert_eq!(column[0].y, first.y);
+                    for (row, position) in column.iter().enumerate() {
+                        assert_eq!(position.y, first.y - row as f32 * Icon::SIZE);
+                    }
                 }
             }
         }
     }
+
+    app.world_mut().resource_mut::<Map>().get_mut(origin).army =
+        Army::from([(Unit::Building(Building::MetalMine), 1)]).into();
+    app.world_mut().resource_mut::<Settings>().show_info = false;
+    app.world_mut().resource_mut::<UiState>().planet_hover = None;
+    app.update();
+    let origin_entity = planet_entity(app.world_mut(), origin);
+    let world = app.world();
+    let visible = world
+        .get::<Children>(origin_entity)
+        .unwrap()
+        .iter()
+        .filter(|&child| {
+            world.get::<Icon>(child).is_some()
+                && world.get::<Visibility>(child) == Some(&Visibility::Inherited)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(world.get::<Icon>(visible[0]), Some(&Icon::Buildings));
+    assert_eq!(world.get::<Transform>(visible[0]).unwrap().translation.y, Planet::SIZE * 0.4);
 }
 
 /// Finds the defenses spawned by the real map setup without a window or GPU.
@@ -3489,6 +3512,24 @@ fn planet_selection_stops_camera_focus_and_preserves_the_origin_for_other_owners
 }
 
 #[test]
+fn terraforming_world_can_be_focused_but_cannot_be_selected_for_its_shop() {
+    let mut planet = Map::new(1, 0).planets.remove(0);
+    planet.make_home_planet(1);
+    planet.army.insert(Unit::Building(Building::Terraformer), 1);
+    planet.terraforming = Some(TerraformingProject {
+        owner: 1,
+        target: PlanetKind::PLANETS.into_iter().find(|kind| *kind != planet.kind).unwrap(),
+        ordered_turn: 1,
+        level: 1,
+    });
+    let mut state = UiState::default();
+    select_planet(&planet, &mut state, &Player::new(1, planet.id));
+    assert_eq!(state.planet_selected, None);
+    assert_eq!(state.focus_planet, Some(planet.id));
+    assert!(planet.can_launch_mission(1));
+}
+
+#[test]
 fn stationed_protection_world_can_become_a_new_mission_origin() {
     let mut model = GameModel::new([74; 32], GameRules::default()).unwrap();
     model.start().unwrap();
@@ -4514,8 +4555,13 @@ fn home_crown_tracks_the_measured_name_width() {
             Vec2::new(width, 18.0);
         app.update();
         let transform = app.world().get::<Transform>(crown).unwrap();
-        let crown_right = transform.translation.x + TITLE_TEXT_SIZE * 0.5;
-        assert!(crown_right < -width * 0.5);
+        let crown_right =
+            transform.translation.x * PLANET_NAME_RASTER_SCALE + TITLE_TEXT_SIZE * 0.5;
+        assert!(crown_right < -width * PLANET_NAME_RASTER_SCALE * 0.5);
+        assert!(
+            (crown_right + width * PLANET_NAME_RASTER_SCALE * 0.5 + TITLE_TEXT_SIZE * 0.2).abs()
+                < 0.001
+        );
         assert_eq!(transform.translation.y, 0.0);
     }
 }
@@ -4569,15 +4615,29 @@ fn home_map_label_and_crown_follow_the_locally_projected_player() {
         }
         let world = app.world_mut();
         assert!(world.query::<&Text2d>().iter(world).all(|text| text.0 != "HOME"));
-        let mut crowns = world
-            .query_filtered::<(&ChildOf, &MeshMaterial2d<ColorMaterial>), With<HomeCrownCmp>>();
+        let mut crowns = world.query_filtered::<(&ChildOf, &Sprite), With<HomeCrownCmp>>();
         let markers = crowns.iter(world).collect::<Vec<_>>();
         assert_eq!(markers.len(), 1);
-        let (parent, material) = markers[0];
-        assert_eq!(
-            world.resource::<Assets<ColorMaterial>>().get(&material.0).unwrap().color,
-            HOME_PLANET_COLOR
+        let (parent, sprite) = markers[0];
+        assert_eq!(sprite.color, HOME_PLANET_COLOR);
+        let name = parent.parent();
+        let scale = world.get::<Transform>(name).unwrap().scale.x;
+        let FontSize::Px(font_size) = world.get::<TextFont>(name).unwrap().font_size else {
+            panic!("expected a fixed raster font size");
+        };
+        assert_eq!(font_size * scale, TITLE_TEXT_SIZE);
+        assert!(font_size >= TITLE_TEXT_SIZE / MIN_ZOOM);
+        assert!(
+            (sprite.custom_size.unwrap().x * scale * HOME_CROWN_TEXTURE_CONTENT - TITLE_TEXT_SIZE)
+                .abs()
+                < 0.001
         );
+        let image = world.resource::<Assets<Image>>().get(&sprite.image).unwrap();
+        assert_eq!(image.sampler, ImageSampler::linear());
+        assert_eq!(image.texture_descriptor.mip_level_count, HOME_CROWN_TEXTURE_SIZE.ilog2() + 1);
+        let data = image.data.as_ref().unwrap();
+        let mip_start = HOME_CROWN_TEXTURE_SIZE.pow(2) * 4;
+        assert!(data[mip_start..].chunks_exact(4).any(|pixel| (1..255).contains(&pixel[3])));
         let planet_entity = world.get::<ChildOf>(parent.parent()).unwrap().parent();
         assert_eq!(world.get::<PlanetCmp>(planet_entity).unwrap().id, player.home_planet);
     }

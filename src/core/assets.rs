@@ -293,6 +293,7 @@ impl WorldAssets {
             "booster",
             "launch",
             "star ambience",
+            "terraforming",
             "shield impact",
             "laser fire",
             "missile fire",

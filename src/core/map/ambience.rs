@@ -1,5 +1,6 @@
 //! Local atmosphere and weather overlays. These never read private infrastructure or alter turns.
 
+use std::collections::BTreeSet;
 use std::f32::consts::TAU;
 
 use bevy::asset::RenderAssetUsages;
@@ -7,8 +8,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::model::{Map, MapCmp};
-use super::planet::{PlanetId, PlanetKind};
+use super::planet::{Planet, PlanetId, PlanetKind};
 use super::systems::draw_map;
+use super::terraforming::{TerraformingAnimationSet, TerraformingAppearance};
 use crate::core::camera::MainCamera;
 use crate::core::constants::PLANET_Z;
 use crate::core::loading::{refresh_gameplay_projection, refresh_turn_draft};
@@ -18,7 +20,7 @@ const CELL: u32 = 128;
 const FRAMES: usize = 16;
 const COLUMNS: u32 = 4;
 
-fn smooth(value: f32) -> f32 {
+pub(super) fn smooth(value: f32) -> f32 {
     let value = value.clamp(0.0, 1.0);
     value * value * (3.0 - 2.0 * value)
 }
@@ -29,7 +31,7 @@ fn hash(mut seed: u32) -> f32 {
     (seed ^ (seed >> 16)) as f32 / u32::MAX as f32
 }
 
-fn noise(point: Vec3) -> f32 {
+pub(super) fn noise(point: Vec3) -> f32 {
     let cell = point.floor().as_ivec3();
     let blend = (point - point.floor()).map(smooth);
     let sample = |x: i32, y: i32, z: i32| {
@@ -215,6 +217,7 @@ enum WeatherLayer {
 #[derive(Component)]
 struct PlanetWeather {
     planet: PlanetId,
+    kind: PlanetKind,
     opacity: f32,
     phase: f32,
 }
@@ -239,61 +242,100 @@ fn atmosphere_color(kind: PlanetKind) -> Option<Color> {
 
 fn spawn_weather(commands: &mut Commands, map: &Map, textures: &WeatherTextures) {
     for planet in &map.planets {
-        let Some(color) = atmosphere_color(planet.kind).filter(|_| !planet.is_destroyed) else {
-            continue;
-        };
-        let mut layers = Vec::new();
-        for layer in 0..2 {
-            layers.push((WeatherLayer::Rim(layer), textures.rim.clone(), color, 0.25, 1.12));
-        }
-        let (clouds, tint, opacity) = match planet.kind {
-            PlanetKind::Gas => (&textures.bands, Color::srgb(1.0, 0.91, 0.78), 0.18),
-            PlanetKind::Dry => (&textures.clouds, Color::srgb(1.0, 0.82, 0.64), 0.10),
-            PlanetKind::Ice => (&textures.clouds, Color::srgb(0.80, 0.93, 1.0), 0.19),
-            _ => (&textures.clouds, Color::srgb(0.85, 0.94, 1.0), 0.34),
-        };
-        for layer in 0..2 {
-            layers.push((WeatherLayer::Clouds(layer), clouds.clone(), tint, opacity, 1.0));
-            if planet.kind == PlanetKind::Ice {
-                layers.push((
-                    WeatherLayer::Aurora(layer),
-                    textures.aurora.clone(),
-                    Color::WHITE,
-                    0.48,
-                    1.0,
-                ));
-            }
-        }
-        if planet.kind == PlanetKind::Gas {
+        spawn_world_weather(commands, planet, planet.kind, textures);
+    }
+}
+
+fn spawn_world_weather(
+    commands: &mut Commands,
+    planet: &Planet,
+    kind: PlanetKind,
+    textures: &WeatherTextures,
+) {
+    let Some(color) = atmosphere_color(kind).filter(|_| !planet.is_destroyed) else {
+        return;
+    };
+    let mut layers = Vec::new();
+    for layer in 0..2 {
+        layers.push((WeatherLayer::Rim(layer), textures.rim.clone(), color, 0.25, 1.12));
+    }
+    let (clouds, tint, opacity) = match kind {
+        PlanetKind::Gas => (&textures.bands, Color::srgb(1.0, 0.91, 0.78), 0.18),
+        PlanetKind::Dry => (&textures.clouds, Color::srgb(1.0, 0.82, 0.64), 0.10),
+        PlanetKind::Ice => (&textures.clouds, Color::srgb(0.80, 0.93, 1.0), 0.19),
+        _ => (&textures.clouds, Color::srgb(0.85, 0.94, 1.0), 0.34),
+    };
+    for layer in 0..2 {
+        layers.push((WeatherLayer::Clouds(layer), clouds.clone(), tint, opacity, 1.0));
+        if kind == PlanetKind::Ice {
             layers.push((
-                WeatherLayer::Lightning,
-                textures.flash.clone(),
-                Color::srgb(0.72, 0.85, 1.0),
+                WeatherLayer::Aurora(layer),
+                textures.aurora.clone(),
+                Color::WHITE,
                 0.48,
-                0.22,
+                1.0,
             ));
         }
-        for (index, (layer, image, color, opacity, size)) in layers.into_iter().enumerate() {
-            commands.spawn((
-                Sprite {
-                    image,
-                    color: color.with_alpha(0.0),
-                    custom_size: Some(Vec2::splat(planet.size() * size)),
-                    ..default()
-                },
-                Transform::from_translation(
-                    planet.position.extend(PLANET_Z + 0.015 + index as f32 * 0.001),
-                ),
-                Visibility::Hidden,
-                Pickable::IGNORE,
-                PlanetWeather {
-                    planet: planet.id,
-                    opacity,
-                    phase: hash(planet.id as u32 + 97),
-                },
-                layer,
-                MapCmp,
-            ));
+    }
+    if kind == PlanetKind::Gas {
+        layers.push((
+            WeatherLayer::Lightning,
+            textures.flash.clone(),
+            Color::srgb(0.72, 0.85, 1.0),
+            0.48,
+            0.22,
+        ));
+    }
+    for (index, (layer, image, color, opacity, size)) in layers.into_iter().enumerate() {
+        commands.spawn((
+            Sprite {
+                image,
+                color: color.with_alpha(0.0),
+                custom_size: Some(Vec2::splat(planet.size() * size)),
+                ..default()
+            },
+            Transform::from_translation(
+                planet.position.extend(PLANET_Z + 0.015 + index as f32 * 0.001),
+            ),
+            Visibility::Hidden,
+            Pickable::IGNORE,
+            PlanetWeather {
+                planet: planet.id,
+                kind,
+                opacity,
+                phase: hash(planet.id as u32 + 97),
+            },
+            layer,
+            MapCmp,
+        ));
+    }
+}
+
+/// A conversion can add, remove, or replace a planet's atmospheric layers.
+fn sync_weather(
+    mut commands: Commands,
+    map: Res<Map>,
+    appearance: Res<TerraformingAppearance>,
+    textures: Res<WeatherTextures>,
+    weather: Query<(Entity, &PlanetWeather)>,
+) {
+    if !map.is_changed() && !appearance.is_changed() {
+        return;
+    }
+    let mut existing = BTreeSet::new();
+    for (entity, layer) in &weather {
+        if map
+            .try_get(layer.planet)
+            .is_some_and(|planet| !planet.is_destroyed && appearance.kind(planet) == layer.kind)
+        {
+            existing.insert(layer.planet);
+        } else {
+            commands.entity(entity).despawn();
+        }
+    }
+    for planet in &map.planets {
+        if !existing.contains(&planet.id) {
+            spawn_world_weather(&mut commands, planet, appearance.kind(planet), &textures);
         }
     }
 }
@@ -416,9 +458,11 @@ impl Plugin for PlanetAmbiencePlugin {
             )
             .add_systems(
                 Update,
-                animate_weather
+                (sync_weather, animate_weather)
+                    .chain()
                     .after(refresh_gameplay_projection)
                     .after(refresh_turn_draft)
+                    .after(TerraformingAnimationSet)
                     .run_if(in_state(AppState::Game)),
             );
     }

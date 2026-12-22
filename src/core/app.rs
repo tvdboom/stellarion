@@ -48,6 +48,7 @@ use crate::core::map::systems::{
     update_planet_defenses, update_planet_info, update_trade_post_links, update_voronoi,
     AmbientCometSpawner,
 };
+use crate::core::map::terraforming::TerraformingAnimationPlugin;
 use crate::core::menu::buttons::MenuCmp;
 use crate::core::menu::systems::{
     begin_end_game_overlay, draw_game_overlay, draw_menu, exit_end_game, fit_menu_background,
@@ -129,6 +130,7 @@ impl Plugin for GamePlugin {
             .add_plugins(BattleAftermathPlugin)
             .add_plugins(InterceptionAnimationPlugin)
             .add_plugins(OrbitalRailgunAnimationPlugin)
+            .add_plugins(TerraformingAnimationPlugin)
             .add_plugins(MissionDetectionPlugin)
             .add_plugins(MapDetailsPlugin)
             .add_plugins(PlanetAmbiencePlugin)
@@ -193,6 +195,7 @@ impl Plugin for GamePlugin {
                     update_audio,
                     update_mission_hover_audio,
                     update_celestial_ambience_audio,
+                    update_terraforming_audio,
                     mute_audio,
                     pause_audio,
                     stop_audio,
