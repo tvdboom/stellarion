@@ -22,6 +22,7 @@ const PANEL_ID: &str = "stellarion_minimap";
 const PANEL_SIZE: f32 = 160.0;
 const PANEL_GAP: f32 = 10.0;
 const PANEL_PADDING: f32 = 3.0;
+const SUN_MARKER_COLOR: Color32 = Color32::from_rgb(255, 206, 115);
 
 /// Keeps drawing and input enabled by the same preference.
 pub(crate) fn minimap_shown(settings: Res<Settings>) -> bool {
@@ -143,7 +144,7 @@ pub(crate) fn draw_minimap(
                     {
                         state.minimap_target = Some(target);
                     }
-                    minimap.paint(ui.painter(), &markers, view, scale);
+                    minimap.paint(ui.painter(), map.solar_star_position(), &markers, view, scale);
                 }
             });
         });
@@ -257,12 +258,28 @@ impl Minimap {
         outline.is_positive().then_some(outline)
     }
 
-    fn paint(&self, painter: &egui::Painter, markers: &[WorldMarker], view: Rect, scale: f32) {
+    fn paint(
+        &self,
+        painter: &egui::Painter,
+        sun_position: Vec2,
+        markers: &[WorldMarker],
+        view: Rect,
+        scale: f32,
+    ) {
         self.draw_grid(painter);
         let outline = self.viewport_outline(view);
         if let Some(outline) = outline {
             painter.rect_filled(outline, 0.0, Color32::from_white_alpha(24));
         }
+        // A Sun centered outside the chart is still visible at its edge.
+        let sun = self.chart.clamp(self.project(sun_position));
+        let chart_painter = painter.with_clip_rect(self.chart);
+        chart_painter.circle_filled(
+            sun,
+            10.0 * scale,
+            Color32::from_rgba_unmultiplied(255, 139, 50, 85),
+        );
+        chart_painter.circle_filled(sun, 12. * scale, SUN_MARKER_COLOR);
         for marker in markers {
             painter.circle_filled(
                 self.project(marker.position),

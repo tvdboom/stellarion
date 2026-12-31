@@ -4,6 +4,7 @@ use bevy::window::WindowResolution;
 use bevy_egui::{EguiContext, EguiUserTextures, PrimaryEguiContext};
 
 use crate::core::camera::{clamp_camera_to_worlds, move_camera};
+use crate::core::map::model::SolarCorner;
 
 #[test]
 fn camera_outline_follows_world_pan_zoom_and_viewport_aspect() {
@@ -171,6 +172,8 @@ fn minimap_clicks_and_drags_obey_map_bounds_and_keep_the_viewport_grab_offset() 
     let world = Rect::new(-2000.0, -2000.0, 2000.0, 2000.0);
     let mut map = Map::new(4, 0);
     map.rect = world;
+    map.solar_corner = SolarCorner::WideTopLeft;
+    let sun_position = map.solar_star_position();
     let edge = Vec2::new(1500.0, 1200.0);
     for (planet, signs) in map.planets.iter_mut().zip([
         Vec2::ONE,
@@ -313,6 +316,14 @@ fn minimap_clicks_and_drags_obey_map_bounds_and_keep_the_viewport_grab_offset() 
     frame(&mut app, button(minimap.project(click), false));
     let shapes = frame(&mut app, vec![]);
     assert_camera(&app, click);
+    let sun_marker = shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Circle(circle) if circle.fill == SUN_MARKER_COLOR => Some(circle),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(sun_marker.center, minimap.project(sun_position));
     let rendered_outline = shapes
         .iter()
         .find_map(|shape| match &shape.shape {
